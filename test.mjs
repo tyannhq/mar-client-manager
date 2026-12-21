@@ -150,3 +150,11 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(r.convs === 1 && r.seen[0].listed === 1 && /fanpage Fashion Store: 1 chats/.test(r.seen[0].via.join(' ')), 'trae los chats por la fanpage: ' + JSON.stringify(r.seen));
   globalThis.fetch = prev;
 }
+// ---- registro de avisos: se guardan también los rechazados ----
+{
+  const b = JSON.stringify({ object: 'instagram', entry: [{ id: '99999', messaging: [{ sender: { id: '1' }, recipient: { id: '99999' }, message: { mid: 'zz', text: 'x' } }] }] });
+  await call('/webhook', b, { 'x-hub-signature-256': 'sha256=otra' });
+  const prev = globalThis.fetch; globalThis.fetch = async () => new Response('{}', { status: 200 });
+  const w = (await call('/api/webhook-check', {})).d; globalThis.fetch = prev;
+  ok(w.log[0] && w.log[0].sigOk === false && w.log[0].hasSig && w.log[0].entries[0].id === '99999', 'registra avisos rechazados para diagnosticar');
+}

@@ -284,12 +284,25 @@ async function handleQuickReply(env, contact, payload) {
 }
 
 // ---------- webhook de Instagram ----------
+// Registro de los últimos 20 avisos de Meta (aunque la firma no calce), para diagnosticar
+async function logWebhook(env, entry) {
+  let list = [];
+  try { list = JSON.parse(await getSetting(env, 'webhook_log', '[]')); } catch (e) { list = []; }
+  list.unshift(entry);
+  await setSetting(env, 'webhook_log', JSON.stringify(list.slice(0, 20)));
+}
+
 async function handleWebhook(req, env, ctx) {
   const body = await req.text();
   const sig = req.headers.get('x-hub-signature-256') || '';
   if (!SECRET(env)) return new Response('sin secreto', { status: 500 });
   const expected = 'sha256=' + (await hmacHex(SECRET(env), body));
-  if (!timingSafeEqual(sig, expected)) return new Response('firma inválida', { status: 401 });
+  let peek = {};
+  try { peek = JSON.parse(body); } catch (e) { peek = {}; }
+  const sigOk = timingSafeEqual(sig, expected);
+  ctx.waitUntil(logWebhook(env, { t: now(), sigOk, hasSig: !!sig, object: peek.object || '', len: body.length,
+    entries: (peek.entry || []).slice(0, 3).map((e) => ({ id: String(e.id), messaging: (e.messaging || []).map((m) => ({ s: m.sender && m.sender.id, r: m.recipient && m.recipient.id, echo: !!(m.message && m.message.is_echo), keys: Object.keys(m).join(',') })), changes: (e.changes || []).map((c) => c.field) })) }).catch(() => {}));
+  if (!sigOk) return new Response('firma inválida', { status: 401 });
   let payload;
   try { payload = JSON.parse(body); } catch (e) { return new Response('ok'); }
   ctx.waitUntil(setSetting(env, 'last_webhook', JSON.stringify({ t: now(), object: payload.object || '', ids: (payload.entry || []).map((e) => String(e.id)).slice(0, 5) }))
@@ -1093,7 +1106,7 @@ async function api(req, env, ctx, url) {
     const results = [];
     for (const acc of accs) results.push(await subscribeAccount(env, acc, acc.token));
     const parse = (v) => { try { return JSON.parse(v); } catch (e) { return null; } };
-    return json({ ok: true, results, lastWebhook: parse(await getSetting(env, 'last_webhook', '')), lastUnknown: parse(await getSetting(env, 'last_unknown_webhook', '')) });
+    return json({ ok: true, results, lastWebhook: parse(await getSetting(env, 'last_webhook', '')), lastUnknown: parse(await getSetting(env, 'last_unknown_webhook', '')), log: parse(await getSetting(env, 'webhook_log', '[]')) || [] });
   }
   if (path === '/api/alerts') {
     const rows = await env.DB.prepare('SELECT * FROM alerts ORDER BY ts DESC LIMIT 100').all();
