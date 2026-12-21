@@ -4,7 +4,7 @@ Sistema propio de Fashion Store by Mar: bandeja de Instagram, clientas (libreto)
 
 - En vivo: https://mar-client-manager.pages.dev (Cloudflare Pages, cuenta de Mar)
 - Código: `src/server.js` (servidor) + `src/client.html` (pantallas). `python3 build.py` los junta en `dist/worker.js`.
-- Pruebas: `python3 build.py && cp dist/worker.js dist/worker.mjs && node --no-warnings test.mjs` (36 pruebas, base SQLite en memoria).
+- Pruebas: `python3 build.py && cp dist/worker.js dist/worker.mjs && node --no-warnings test.mjs` (53 pruebas, base SQLite en memoria).
 - Ver en local con datos de ejemplo: `node --no-warnings serve.mjs` → http://localhost:8787
 
 ## Cómo publicar
@@ -20,6 +20,9 @@ Sistema propio de Fashion Store by Mar: bandeja de Instagram, clientas (libreto)
 - App "MAR CLIENT MANAGER", ID 2684485408692021, portafolio "FashionStore USA by Mar".
 - Instagram API con inicio de sesión unificado; configuración 1671501650490370; redirección `/oauth/callback`.
 - Webhook `/webhook` suscrito a `messages` y `messaging_postbacks`. La palabra de verificación se calcula desde el secreto (se ve en Ajustes).
+- Ajustes → «Revisar avisos de mensajes nuevos» suscribe cada cuenta y su página, y muestra el último aviso recibido.
+- WhatsApp (solo lectura) llega por el mismo `/webhook`: campos `messages` y `smb_message_echoes` del objeto `whatsapp_business_account`.
+- Detalle de cambios y pendientes: `sistemas/MAR_CLIENT_MANAGER.md`.
 
 ## Reglas de la tienda
 - A clientas de WhatsApp no se les responde desde el sistema (para que Meta no cobre). Solo Instagram.
@@ -27,6 +30,6 @@ Sistema propio de Fashion Store by Mar: bandeja de Instagram, clientas (libreto)
 - Sin precios en respuestas automáticas.
 
 ## Pendiente
-- Conectar @fashionistbymar y @fashionstorevr (falta agregar @fashionstorevr al portafolio).
-- Zona WhatsApp Business solo lectura con botón verde "Responder por WhatsApp" (requiere coexistencia).
+- Conectar @fashionstorevr (falta agregarla al portafolio). @fashionistbymar ya está conectada.
+- WhatsApp: la zona de solo lectura ya está en el código; falta conectar el número en Meta (coexistencia) y suscribir el webhook.
 - Crear usuario de Pato e importar FICHAS CLIENTES.

@@ -1,0 +1,73 @@
+# MAR CLIENT MANAGER
+
+Bandeja de mensajes y ventas de Fashion Store by Mar.
+
+- En vivo: https://mar-client-manager.pages.dev (Cloudflare Pages + Functions como `_worker.js`, base D1)
+- Código: `src/server.js` (servidor) y `src/client.html` (pantallas). Cómo construir, probar y publicar: ver `README.md`.
+- Las claves (`META_APP_SECRET`) y los tokens de Instagram viven solo en Cloudflare (variables y base D1). Nunca en el repo.
+
+## Meta
+- App «MAR CLIENT MANAGER», ID 2684485408692021, tipo Business, publicada (modo Live).
+- Portafolio dueño: «FashionStore USA by Mar».
+- Inicio de sesión: Facebook Login for Business, configuración 1671501650490370.
+- Redirección: `/oauth/callback` · Webhook: `/webhook` · Privacidad: `/privacidad`.
+- La palabra de verificación del webhook se ve en Ajustes (sale de la clave secreta; no se escribe aquí).
+
+## Cuentas
+| Cuenta | Estado |
+|---|---|
+| @fashionistbymar | Conectada (20/12/2026), permiso sin vencimiento |
+| @fashionstorevr | Pendiente: está en otro administrador comercial |
+
+## Cambios del 21/12/2026
+
+### 1. «Traer chats de hoy y ayer» (error «Please reduce the amount of data…»)
+- Antes: la lista de chats pedía 50 por vez y cada chat traía sus mensajes anidados (`messages.limit(25){…attachments}`).
+- Ahora:
+  1. Lista de chats por la **fanpage** (`/{page-id}/conversations?platform=instagram`, con el permiso de la página). Si no muestra chats, por la cuenta (`/{ig-id}/conversations`). Siempre con `limit=20`, solo `id,updated_time,participants` y siguiendo `paging.next`.
+  2. Por chat: `/{conversation-id}/messages?fields=id,created_time,from,to,message&limit=20`, paginando solo hasta salir de la ventana (48 h).
+  3. Si Meta responde «reduce the amount of data», se reintenta con la mitad del `limit` (20 → 10 → 5 …).
+  4. Tope de 40 consultas a Meta por vuelta. Si quedan chats, el aviso dice «presiona otra vez». Los chats ya al día no se vuelven a pedir, así cada vuelta avanza.
+  5. La ventana también muestra, por cuenta, cuántos chats mostró Meta, el más reciente y por qué vía.
+  6. El resultado se muestra en una ventana: chats y mensajes traídos, chats ya al día y la lista de errores con cuenta y paso (`@cuenta · lista de chats: …` o `@cuenta · chat usuario: …`).
+
+### 2. Mensajes nuevos por webhook
+- Al conectar una cuenta y con el botón nuevo **Ajustes → «Revisar avisos de mensajes nuevos»** se suscribe:
+  - la cuenta de Instagram (`POST /{ig-id}/subscribed_apps?subscribed_fields=messages`), y
+  - su página de Facebook (`POST /{page-id}/subscribed_apps?subscribed_fields=messages,messaging_postbacks`, con el token de la página).
+- La ventana muestra qué respondió Meta por cuenta, la hora del último aviso recibido y si llegó alguno de una cuenta no conectada.
+- Se guarda `page_id` de cada cuenta.
+
+### 3. Varias cuentas a la vez
+- El callback ya agregaba o actualizaba cada cuenta sin borrar las otras. Ahora además, si `assigned_instagram_accounts` viene vacío, toma las cuentas de Instagram de las páginas (`/me/accounts`).
+- La importación de chats y el webhook recorren todas las cuentas conectadas.
+
+### 4. Zona WhatsApp Business (solo lectura)
+- Bandeja con dos pestañas: **Instagram** (se responde) y **WhatsApp** (solo lectura).
+- En WhatsApp no hay cuadro para escribir ni botones de pedido: solo el botón verde **«Responder por WhatsApp»**, que abre `wa.me/<número>`.
+- El servidor bloquea cualquier envío a clientas de WhatsApp (responder, ofrecer pedido, respuestas automáticas).
+- Los mensajes de WhatsApp llegan por el mismo `/webhook` (objeto `whatsapp_business_account`):
+  - `messages`: lo que escribe la clienta.
+  - `smb_message_echoes`: lo que se responde desde la app WhatsApp Business (quita el «esperando»).
+- Etiquetas automáticas (pregunta, compra) y casos de problema funcionan igual, sin respuesta automática.
+- Las esperas de WhatsApp no cuentan en las alertas de demora ni en el panel del equipo (se responde fuera del sistema).
+
+## Pendiente (lo hace Mar en Meta o en la app)
+1. **Publicar** esta versión: `python3 build.py`, subir `_worker.js` en un zip (ver README).
+2. Probar «Traer chats de hoy y ayer»: debe mostrar más de 0 conversaciones y verse en la Bandeja.
+3. Presionar «Revisar avisos de mensajes nuevos» y mandar un mensaje directo a @fashionistbymar desde otra cuenta: debe aparecer en la Bandeja.
+4. **@fashionstorevr**: compartir su página de Facebook y su Instagram con el portafolio «FashionStore USA by Mar». La otra opción es agregar como «Evaluador», con rol de Facebook y no de Instagram, al perfil de Facebook que administra la página. Luego «Conectar cuenta de Instagram» y marcar las dos. La invitación pendiente de «Evaluador de Instagram» se puede borrar.
+5. **WhatsApp**: agregar el producto WhatsApp a la app, conectar el número con coexistencia (sigue funcionando la app WhatsApp Business) y suscribir el webhook a `messages` y `smb_message_echoes`.
+6. Crear el usuario de Pato (Ajustes → Agregar persona, rol Equipo) e importar FICHAS CLIENTES (Clientas → Importar).
+
+## Diagnóstico del 21/12/2026 (botón «Diagnóstico» en Ajustes)
+- La versión de esta rama ya está publicada en producción (subida directa a Cloudflare Pages, rama `main` del proyecto).
+- El token guardado es de **usuario del sistema** (no vence) con `instagram_basic`, `instagram_manage_messages`, `instagram_manage_comments`, `instagram_content_publish`.
+- `/{ig-id}/conversations?platform=instagram` responde **200 con lista vacía** y `/me/accounts` responde **vacío**: la conexión **no incluye la fanpage**.
+- Meta guarda los chats de Instagram amarrados a la fanpage, así que sin ella no se pueden traer chats y es probable que tampoco lleguen avisos nuevos.
+- «Permitir el acceso a los mensajes» en Instagram ya estaba activo.
+- Arreglo pendiente (en developers.facebook.com → MAR CLIENT MANAGER → Casos de uso → Instagram → configuración 1671501650490370 → «Editar permisos»):
+  1. Activos comerciales: agregar **Página**.
+  2. Permisos: agregar `pages_show_list`, `pages_manage_metadata`, `pages_read_engagement`.
+  3. Guardar y en el sistema «Conectar cuenta de Instagram», marcando la fanpage y @fashionistbymar.
+  4. Probar «Traer chats de hoy y ayer» (pide primero por la fanpage) y «Revisar avisos de mensajes nuevos».

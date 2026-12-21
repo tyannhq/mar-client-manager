@@ -37,6 +37,11 @@ const PROBLEM_RULES = [
   ['otro', /(problema|reclamo|necesito que me ayudes|ayuda con mi pedido|molesta|devoluci[oó]n|reembolso|devuelvan)/i],
 ];
 
+// Etiquetas automáticas por palabras (Instagram y WhatsApp)
+const BUY_RE = /(lo quiero|la quiero|me lo guardas|me la guardas|quiero comprar|c[oó]mo compro|lo compro|la compro|reserv)/i;
+const ASK_RE = /(precio|cu[aá]nto (vale|cuesta|sale)|tienen|talla|color|disponible|stock|queda)/i;
+const WA_ONLY_APP = 'A las clientas de WhatsApp se les responde desde la app de WhatsApp, no desde el sistema.';
+
 // Palabra de verificación del webhook: sale de la clave secreta de la app (nadie la escribe a mano en Cloudflare)
 async function verifyToken(env) {
   if (env.VERIFY_TOKEN) return env.VERIFY_TOKEN;
@@ -107,7 +112,13 @@ const SCHEMA = [
 
 const MIGRATIONS = [
   'ALTER TABLE contacts ADD COLUMN slow_alerted INTEGER',
+  "ALTER TABLE contacts ADD COLUMN platform TEXT DEFAULT 'instagram'",
+  'ALTER TABLE contacts ADD COLUMN phone TEXT',
+  'ALTER TABLE accounts ADD COLUMN page_id TEXT',
 ];
+// Las clientas de WhatsApp llevan id «wa:<número>» y platform = 'whatsapp'
+const isWa = (c) => !!c && (c.platform === 'whatsapp' || String(c.id || '').startsWith('wa:'));
+const NOT_WA = "COALESCE(platform, 'instagram') <> 'whatsapp'";
 
 async function ensureSchema(env) {
   if (globalThis.__schemaOk) return;
@@ -147,6 +158,7 @@ async function igFetch(path, token, opts = {}) {
 }
 
 async function sendInstagram(env, contact, message, sentBy) {
+  if (isWa(contact)) throw new Error(WA_ONLY_APP); // nunca se responde WhatsApp desde el sistema
   const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(contact.account_id).first();
   if (!acc) throw new Error('La cuenta de Instagram no está conectada');
   const data = await igFetch('/' + acc.id + '/messages', acc.token, { method: 'POST', body: JSON.stringify({ recipient: { id: contact.id }, message }) });
@@ -196,7 +208,7 @@ async function classifyWithAI(env, text) {
   }
 }
 
-async function handleProblem(env, contact, text) {
+async function handleProblem(env, contact, text, opts = {}) {
   const ruleType = detectByRules(text);
   if (!ruleType) return;
   const open = await env.DB.prepare("SELECT * FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(contact.id).first();
@@ -218,7 +230,7 @@ async function handleProblem(env, contact, text) {
       .bind(uid(), caseId, t, 'Problema detectado', '"' + text.slice(0, 300) + '"'),
     env.DB.prepare("UPDATE contacts SET tag = 'problema' WHERE id = ?").bind(contact.id),
   ]);
-  try {
+  if (!opts.noReply) try {
     await sendInstagram(env, contact, { text: PROBLEM_AUTO_TEXT }, 'auto');
     await env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)')
       .bind(uid(), caseId, now(), 'Respuesta automática enviada', PROBLEM_AUTO_TEXT).run();
@@ -272,15 +284,29 @@ async function handleQuickReply(env, contact, payload) {
 }
 
 // ---------- webhook de Instagram ----------
+// Registro de los últimos 20 avisos de Meta (aunque la firma no calce), para diagnosticar
+async function logWebhook(env, entry) {
+  let list = [];
+  try { list = JSON.parse(await getSetting(env, 'webhook_log', '[]')); } catch (e) { list = []; }
+  list.unshift(entry);
+  await setSetting(env, 'webhook_log', JSON.stringify(list.slice(0, 20)));
+}
+
 async function handleWebhook(req, env, ctx) {
   const body = await req.text();
   const sig = req.headers.get('x-hub-signature-256') || '';
   if (!SECRET(env)) return new Response('sin secreto', { status: 500 });
   const expected = 'sha256=' + (await hmacHex(SECRET(env), body));
-  if (!timingSafeEqual(sig, expected)) return new Response('firma inválida', { status: 401 });
+  let peek = {};
+  try { peek = JSON.parse(body); } catch (e) { peek = {}; }
+  const sigOk = timingSafeEqual(sig, expected);
+  ctx.waitUntil(logWebhook(env, { t: now(), sigOk, hasSig: !!sig, object: peek.object || '', len: body.length,
+    entries: (peek.entry || []).slice(0, 3).map((e) => ({ id: String(e.id), messaging: (e.messaging || []).map((m) => ({ s: m.sender && m.sender.id, r: m.recipient && m.recipient.id, echo: !!(m.message && m.message.is_echo), keys: Object.keys(m).join(',') })), changes: (e.changes || []).map((c) => c.field) })) }).catch(() => {}));
+  if (!sigOk) return new Response('firma inválida', { status: 401 });
   let payload;
   try { payload = JSON.parse(body); } catch (e) { return new Response('ok'); }
-  ctx.waitUntil(processWebhook(env, payload));
+  ctx.waitUntil(setSetting(env, 'last_webhook', JSON.stringify({ t: now(), object: payload.object || '', ids: (payload.entry || []).map((e) => String(e.id)).slice(0, 5) }))
+    .then(() => (payload.object === 'whatsapp_business_account' ? processWhatsApp(env, payload) : processWebhook(env, payload))));
   return new Response('EVENT_RECEIVED');
 }
 
@@ -364,9 +390,9 @@ async function processEvent(env, accountId, ev) {
 
   if (text) {
     if (!contact.tag) {
-      if (/(lo quiero|la quiero|me lo guardas|me la guardas|quiero comprar|c[oó]mo compro|lo compro|la compro|reserv)/i.test(text)) {
+      if (BUY_RE.test(text)) {
         await env.DB.prepare("UPDATE contacts SET tag = 'compra' WHERE id = ?").bind(contactId).run();
-      } else if (/(precio|cu[aá]nto (vale|cuesta|sale)|tienen|talla|color|disponible|stock|queda)/i.test(text)) {
+      } else if (ASK_RE.test(text)) {
         await env.DB.prepare("UPDATE contacts SET tag = 'pregunta' WHERE id = ?").bind(contactId).run();
       }
     }
@@ -374,76 +400,230 @@ async function processEvent(env, accountId, ev) {
   }
 }
 
+// ---------- WhatsApp Business (solo lectura) ----------
+// Con coexistencia, Meta avisa los mensajes que llegan al WhatsApp de la tienda (campo «messages»)
+// y las respuestas hechas desde la app WhatsApp Business (campo «smb_message_echoes»).
+// El sistema solo los muestra: nunca envía nada por WhatsApp (para que Meta no cobre).
+function waText(m) {
+  if (m.text && m.text.body) return m.text.body;
+  const media = m[m.type] || {};
+  if (media.caption) return media.caption;
+  const names = { image: 'foto', audio: 'audio', voice: 'audio', video: 'video', document: 'documento', sticker: 'sticker', location: 'ubicación', contacts: 'contacto', reaction: 'reacción' };
+  if (m.type === 'reaction' && m.reaction) return '[reacción ' + (m.reaction.emoji || '') + ']';
+  if (m.type === 'button' && m.button) return m.button.text || '[botón]';
+  if (m.type === 'interactive' && m.interactive) return ((m.interactive.button_reply || m.interactive.list_reply || {}).title) || '[respuesta]';
+  return '[' + (names[m.type] || m.type || 'mensaje') + ']';
+}
+
+async function saveWhatsApp(env, accountId, phone, name, m, dir) {
+  if (!phone || !m || !m.id) return;
+  const dup = await env.DB.prepare('SELECT id FROM messages WHERE mid = ?').bind(m.id).first();
+  if (dup) return;
+  const cid = 'wa:' + String(phone).replace(/[^0-9]/g, '');
+  const ts = m.timestamp ? Number(m.timestamp) * 1000 : now();
+  const text = waText(m);
+  let contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first();
+  if (!contact) {
+    await env.DB.prepare("INSERT INTO contacts (id, account_id, username, name, last_msg_at, platform, phone) VALUES (?, ?, NULL, ?, ?, 'whatsapp', ?)").bind(cid, accountId, name || null, ts, String(phone)).run();
+  } else if (name && !contact.name) {
+    await env.DB.prepare('UPDATE contacts SET name = ? WHERE id = ?').bind(name, cid).run();
+  }
+  const isNewest = !contact || !contact.last_msg_at || ts >= contact.last_msg_at;
+  const stmts = [env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(uid(), cid, accountId, dir, text, ts, dir === 'out' ? 'app' : null, m.id)];
+  if (isNewest) {
+    stmts.push(dir === 'in'
+      ? env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = ?, waiting_since = COALESCE(waiting_since, ?), last_text = ? WHERE id = ?').bind(ts, ts, ts, text, cid)
+      : env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_out_at = ?, waiting_since = NULL, last_text = ? WHERE id = ?').bind(ts, ts, text, cid));
+  }
+  await env.DB.batch(stmts);
+  if (dir !== 'in' || !m.text) return;
+  contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first();
+  if (!contact.tag) {
+    if (BUY_RE.test(text)) await env.DB.prepare("UPDATE contacts SET tag = 'compra' WHERE id = ?").bind(cid).run();
+    else if (ASK_RE.test(text)) await env.DB.prepare("UPDATE contacts SET tag = 'pregunta' WHERE id = ?").bind(cid).run();
+  }
+  await handleProblem(env, contact, text, { noReply: true }); // crea el caso y avisa a Mar, sin responder
+}
+
+async function processWhatsApp(env, payload) {
+  for (const entry of payload.entry || []) {
+    for (const ch of entry.changes || []) {
+      const v = ch.value || {};
+      const accountId = 'wa:' + ((v.metadata && (v.metadata.display_phone_number || v.metadata.phone_number_id)) || entry.id);
+      const names = {};
+      for (const c of v.contacts || []) names[c.wa_id] = c.profile && c.profile.name;
+      try {
+        if (ch.field === 'messages') for (const m of v.messages || []) await saveWhatsApp(env, accountId, m.from, names[m.from], m, 'in');
+        if (ch.field === 'smb_message_echoes') for (const m of v.message_echoes || []) await saveWhatsApp(env, accountId, m.to, null, m, 'out');
+      } catch (e) { console.log('error whatsapp', e && e.message); }
+    }
+  }
+}
+
 // ---------- traer conversaciones anteriores (hoy y ayer) ----------
-async function importHistory(env, hours) {
+// Meta corta con «Please reduce the amount of data…» cuando un pedido trae demasiado.
+// Por eso: páginas chicas, mensajes de cada chat por separado y, si igual reclama, se pide la mitad.
+const TOO_MUCH_RE = /reduce the amount of data/i;
+const BUDGET_MSG = 'Se alcanzó el máximo de consultas a Meta en esta vuelta';
+const shortErr = (e) => String((e && e.message) || e).slice(0, 160);
+
+async function igPage(path, token, limit, budget) {
+  let lim = limit;
+  for (;;) {
+    if (budget.left <= 0) throw new Error(BUDGET_MSG);
+    budget.left--;
+    let u;
+    if (path.startsWith('http')) { const x = new URL(path); x.searchParams.set('limit', String(lim)); u = x.toString(); }
+    else u = path + (path.includes('?') ? '&' : '?') + 'limit=' + lim;
+    try { return { d: await igFetch(u, token), limit: lim }; }
+    catch (e) {
+      if (TOO_MUCH_RE.test(e.message) && lim > 1) { lim = Math.max(1, Math.floor(lim / 2)); budget.halved++; continue; }
+      throw e;
+    }
+  }
+}
+
+async function importConversation(env, acc, cv, since, budget, token) {
+  const other = ((cv.participants && cv.participants.data) || []).find((x) => String(x.id) !== String(acc.id) && x.username !== acc.username);
+  if (!other) return { skip: 'sin_clienta' };
+  const cid = String(other.id);
+  const prev = await env.DB.prepare('SELECT last_msg_at FROM contacts WHERE id = ?').bind(cid).first();
+  // Si ya tenemos el último mensaje de este chat, no se vuelve a pedir (así cada vuelta avanza)
+  if (prev && prev.last_msg_at && prev.last_msg_at >= Date.parse(cv.updated_time) - 1000) return { skip: 'al_dia' };
+
+  // Mensajes del chat: vienen del más nuevo al más viejo; se corta al salir de la ventana pedida
+  const list = [];
+  let next = '/' + cv.id + '/messages?fields=id,created_time,from,to,message';
+  let limit = 20, pages = 0;
+  while (next && pages < 5) {
+    pages++;
+    const r = await igPage(next, token || acc.token, limit, budget); limit = r.limit;
+    let old = false;
+    for (const m of r.d.data || []) { if (Date.parse(m.created_time) < since) { old = true; break; } list.push(m); }
+    next = !old && r.d.paging && r.d.paging.next ? r.d.paging.next : null;
+  }
+  if (!list.length) return { skip: 'vacio' };
+  list.reverse();
+
+  if (!prev) await env.DB.prepare('INSERT INTO contacts (id, account_id, username, name) VALUES (?, ?, ?, ?)').bind(cid, acc.id, other.username || null, other.name || null).run();
+  const mids = list.map((m) => m.id);
+  const known = new Set((((await env.DB.prepare('SELECT mid FROM messages WHERE mid IN (' + mids.map(() => '?').join(',') + ')').bind(...mids).all()).results) || []).map((x) => x.mid));
+  const inserts = [];
+  let lastIn = null, lastOut = null, lastTs = 0, lastText = '', lastDir = '';
+  for (const m of list) {
+    const ts = Date.parse(m.created_time);
+    const dir = m.from && String(m.from.id) === cid ? 'in' : 'out';
+    const text = m.message || '[foto o archivo]';
+    if (!known.has(m.id)) inserts.push(env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(uid(), cid, acc.id, dir, text, ts, dir === 'out' ? 'app' : null, m.id));
+    if (dir === 'in') lastIn = ts; else lastOut = ts;
+    if (ts >= lastTs) { lastTs = ts; lastText = text; lastDir = dir; }
+  }
+  // ¿quedó esperando? (el último mensaje es de la clienta)
+  let waitFrom = null;
+  if (lastDir === 'in') { for (let i = list.length - 1; i >= 0; i--) { const m = list[i]; if (m.from && String(m.from.id) === cid) waitFrom = Date.parse(m.created_time); else break; } }
+  inserts.push(env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = COALESCE(?, last_in_at), last_out_at = COALESCE(?, last_out_at), waiting_since = ?, last_text = ? WHERE id = ?')
+    .bind(lastTs, lastIn, lastOut, waitFrom, lastText, cid));
+  await env.DB.batch(inserts);
+
+  // clasificar sin responder nada automático (son mensajes antiguos)
+  const incoming = list.filter((m) => m.from && String(m.from.id) === cid).map((m) => m.message || '').join('\n');
+  const contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first();
+  if (incoming && !contact.tag) {
+    const type = detectByRules(incoming);
+    if (type) {
+      const open = await env.DB.prepare("SELECT id FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(cid).first();
+      if (!open) {
+        const ai = await classifyWithAI(env, incoming.slice(-800));
+        if (!(ai && ai.none)) {
+          const id = uid(); const tp = (ai && ai.type) || type;
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO cases (id, contact_id, account_id, type, summary, status, created_at) VALUES (?, ?, ?, ?, ?, 'abierto', ?)").bind(id, cid, acc.id, tp, (ai && ai.summary) || incoming.slice(-200), lastIn || lastTs),
+            env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)').bind(uid(), id, lastIn || lastTs, 'Detectado al traer los chats anteriores', incoming.slice(-300)),
+            env.DB.prepare("UPDATE contacts SET tag = 'problema' WHERE id = ?").bind(cid),
+          ]);
+        }
+      }
+    } else if (BUY_RE.test(incoming)) {
+      await env.DB.prepare("UPDATE contacts SET tag = 'compra' WHERE id = ?").bind(cid).run();
+    } else if (ASK_RE.test(incoming)) {
+      await env.DB.prepare("UPDATE contacts SET tag = 'pregunta' WHERE id = ?").bind(cid).run();
+    }
+  }
+  return { n: inserts.length - 1 };
+}
+
+// Página de Facebook enlazada a la cuenta de Instagram (con su propio permiso)
+async function linkedPage(acc, budget) {
+  if (budget.left <= 0) throw new Error(BUDGET_MSG);
+  budget.left--;
+  const pages = await igFetch('/me/accounts?fields=id,name,access_token,instagram_business_account{id}&limit=50', acc.token);
+  return (pages.data || []).find((p) => p.instagram_business_account && String(p.instagram_business_account.id) === String(acc.id)) || null;
+}
+
+async function importHistory(env, hours, opts = {}) {
   const since = now() - hours * 3600e3;
-  const accs = (await env.DB.prepare('SELECT * FROM accounts').all()).results || [];
-  let convs = 0, msgs = 0; const errors = [];
+  const accs = (await env.DB.prepare("SELECT * FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all()).results || [];
+  // Tope de consultas a Meta por vuelta (Cloudflare limita las consultas de cada pedido)
+  const budget = { left: opts.maxCalls || 40, halved: 0 };
+  let convs = 0, msgs = 0, upToDate = 0, incomplete = false; const errors = []; const seen = [];
+  const FIELDS = '/conversations?platform=instagram&fields=id,updated_time,participants';
+  outer:
   for (const acc of accs) {
+    const who = '@' + (acc.username || acc.id);
+    // Primero se pide por la fanpage de Facebook (Meta la mantiene más al día); si no muestra chats, por la cuenta de Instagram
+    const info = { account: who, listed: 0, recent: 0, newest: null, via: [] };
+    seen.push(info);
+    const tries = [];
     try {
-      let url = '/' + acc.id + '/conversations?platform=instagram&limit=50&fields=id,updated_time,participants';
-      let pages = 0;
-      while (url && pages < 6) {
-        pages++;
-        const d = await igFetch(url, acc.token);
-        let stop = false;
-        for (const cv of d.data || []) {
-          if (Date.parse(cv.updated_time) < since) { stop = true; break; }
-          const other = ((cv.participants && cv.participants.data) || []).find((x) => String(x.id) !== String(acc.id) && x.username !== acc.username);
-          if (!other) continue;
-          const cid = String(other.id);
-          const md = await igFetch('/' + cv.id + '?fields=messages.limit(25){id,message,from,created_time,attachments}', acc.token);
-          const list = ((md.messages && md.messages.data) || []).slice().reverse();
-          if (!list.length) continue;
-          let c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first();
-          if (!c) await env.DB.prepare('INSERT INTO contacts (id, account_id, username, name) VALUES (?, ?, ?, ?)').bind(cid, acc.id, other.username || null, other.name || null).run();
-          let lastIn = null, lastOut = null, lastTs = 0, lastText = '', lastDir = '';
-          for (const m of list) {
-            const ts = Date.parse(m.created_time);
-            const dir = m.from && String(m.from.id) === cid ? 'in' : 'out';
-            const att = m.attachments && m.attachments.data && m.attachments.data[0];
-            const text = m.message || (att ? '[foto o archivo]' : '');
-            const dup = await env.DB.prepare('SELECT id FROM messages WHERE mid = ?').bind(m.id).first();
-            if (!dup) { await env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(uid(), cid, acc.id, dir, text, ts, dir === 'out' ? 'app' : null, m.id).run(); msgs++; }
-            if (dir === 'in') lastIn = ts; else lastOut = ts;
-            if (ts >= lastTs) { lastTs = ts; lastText = text; lastDir = dir; }
-          }
-          // ¿quedó esperando? (el último mensaje es de la clienta)
-          let waitFrom = null;
-          if (lastDir === 'in') { waitFrom = lastIn; for (let i = list.length - 1; i >= 0; i--) { const m = list[i]; if (m.from && String(m.from.id) === cid) waitFrom = Date.parse(m.created_time); else break; } }
-          await env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = COALESCE(?, last_in_at), last_out_at = COALESCE(?, last_out_at), waiting_since = ?, last_text = ? WHERE id = ?')
-            .bind(lastTs, lastIn, lastOut, waitFrom, lastText, cid).run();
-          // clasificar sin responder nada automático (son mensajes antiguos)
-          const incoming = list.filter((m) => m.from && String(m.from.id) === cid).map((m) => m.message || '').join('\n');
-          const contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first();
-          if (incoming && !contact.tag) {
-            const type = detectByRules(incoming);
-            if (type) {
-              const open = await env.DB.prepare("SELECT id FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(cid).first();
-              if (!open) {
-                const ai = await classifyWithAI(env, incoming.slice(-800));
-                if (!(ai && ai.none)) {
-                  const id = uid(); const tp = (ai && ai.type) || type;
-                  await env.DB.batch([
-                    env.DB.prepare("INSERT INTO cases (id, contact_id, account_id, type, summary, status, created_at) VALUES (?, ?, ?, ?, ?, 'abierto', ?)").bind(id, cid, acc.id, tp, (ai && ai.summary) || incoming.slice(-200), lastIn || lastTs),
-                    env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)').bind(uid(), id, lastIn || lastTs, 'Detectado al traer los chats anteriores', incoming.slice(-300)),
-                    env.DB.prepare("UPDATE contacts SET tag = 'problema' WHERE id = ?").bind(cid),
-                  ]);
-                }
-              }
-            } else if (/(lo quiero|la quiero|me lo guardas|me la guardas|quiero comprar|c[oó]mo compro|lo compro|la compro|reserv)/i.test(incoming)) {
-              await env.DB.prepare("UPDATE contacts SET tag = 'compra' WHERE id = ?").bind(cid).run();
-            } else if (/(precio|cu[aá]nto (vale|cuesta|sale)|tienen|talla|color|disponible|stock|queda)/i.test(incoming)) {
-              await env.DB.prepare("UPDATE contacts SET tag = 'pregunta' WHERE id = ?").bind(cid).run();
+      const pg = await linkedPage(acc, budget);
+      if (!pg) info.via.push('fanpage: no aparece entre las páginas del permiso');
+      else {
+        if (pg.id !== acc.page_id) await env.DB.prepare('UPDATE accounts SET page_id = ? WHERE id = ?').bind(pg.id, acc.id).run();
+        tries.push({ via: 'fanpage ' + (pg.name || pg.id), path: '/' + pg.id + FIELDS, token: pg.access_token || acc.token });
+      }
+    } catch (e) {
+      if (e.message === BUDGET_MSG) { incomplete = true; break; }
+      info.via.push('fanpage: ' + shortErr(e));
+    }
+    tries.push({ via: 'cuenta de Instagram', path: '/' + acc.id + FIELDS, token: acc.token });
+    for (let t = 0; t < tries.length; t++) {
+      const src = tries[t];
+      let next = src.path, limit = 20, pages = 0, listed = 0;
+      try {
+        while (next && pages < 10) {
+          pages++;
+          const r = await igPage(next, src.token, limit, budget); limit = r.limit;
+          let stop = false;
+          for (const cv of r.d.data || []) {
+            listed++;
+            const ut = Date.parse(cv.updated_time);
+            if (!info.newest || ut > info.newest) info.newest = ut;
+            if (ut < since) { stop = true; break; }
+            info.recent++;
+            try {
+              const res = await importConversation(env, acc, cv, since, budget, src.token);
+              if (res.skip === 'al_dia') upToDate++;
+              else if (!res.skip) { convs++; msgs += res.n; }
+            } catch (e) {
+              if (e.message === BUDGET_MSG) throw e;
+              errors.push(who + ' · chat ' + (cv.participants && cv.participants.data ? cv.participants.data.map((p) => p.username).filter(Boolean).join('/') : cv.id) + ': ' + shortErr(e));
             }
           }
-          convs++;
+          next = !stop && r.d.paging && r.d.paging.next ? r.d.paging.next : null;
         }
-        url = !stop && d.paging && d.paging.next ? d.paging.next : null;
+        info.via.push(src.via + ': ' + listed + ' chats');
+      } catch (e) {
+        if (e.message === BUDGET_MSG) { info.via.push(src.via + ': ' + listed + ' chats (faltan)'); incomplete = true; break outer; }
+        info.via.push(src.via + ': ' + shortErr(e));
+        if (t < tries.length - 1) continue; // se prueba la otra forma
+        errors.push(who + ' · lista de chats: ' + shortErr(e));
       }
-    } catch (e) { errors.push('@' + (acc.username || acc.id) + ': ' + String(e.message || e).slice(0, 120)); }
+      info.listed += listed;
+      if (listed > 0) break; // con esta forma Meta sí mostró chats
+    }
   }
-  return { convs, msgs, errors };
+  return { convs, msgs, upToDate, incomplete, halved: budget.halved, accounts: accs.length, errors, seen };
 }
 
 // ---------- tareas programadas (cada 15 minutos) ----------
@@ -468,7 +648,7 @@ async function cron(env) {
   }
   // 1b) Clientas esperando demasiado (3 veces la meta): aviso a la administradora, una vez
   const goalMs = Math.max(1, Number(await getSetting(env, 'goal_min', '10')) || 10) * 60000;
-  const slow = await env.DB.prepare('SELECT id, username, name, waiting_since FROM contacts WHERE waiting_since IS NOT NULL AND waiting_since < ? AND (slow_alerted IS NULL OR slow_alerted < waiting_since)').bind(t - 3 * goalMs).all();
+  const slow = await env.DB.prepare('SELECT id, username, name, waiting_since FROM contacts WHERE waiting_since IS NOT NULL AND ' + NOT_WA + ' AND waiting_since < ? AND (slow_alerted IS NULL OR slow_alerted < waiting_since)').bind(t - 3 * goalMs).all();
   for (const c of slow.results || []) {
     await addAlert(env, 'lento', (c.username ? '@' + c.username : (c.name || 'Una clienta')) + ' lleva ' + mm(t - c.waiting_since) + ' esperando respuesta', 'bandeja');
     await env.DB.prepare('UPDATE contacts SET slow_alerted = ? WHERE id = ?').bind(t, c.id).run();
@@ -506,7 +686,7 @@ async function homeData(env, me) {
   const t = now(); const start = dayStart(t);
   const goal = Math.max(1, Number(await getSetting(env, 'goal_min', '10')) || 10);
   const goalMs = goal * 60000;
-  const waiting = (await env.DB.prepare('SELECT id, username, name, waiting_since, last_text FROM contacts WHERE waiting_since IS NOT NULL ORDER BY waiting_since LIMIT 50').all()).results || [];
+  const waiting = (await env.DB.prepare('SELECT id, username, name, waiting_since, last_text FROM contacts WHERE waiting_since IS NOT NULL AND ' + NOT_WA + ' ORDER BY waiting_since LIMIT 50').all()).results || [];
   const answered = (await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE last_in_at >= ? AND waiting_since IS NULL').bind(start).first()).n;
   const cases = (await env.DB.prepare("SELECT k.id, k.created_at, c.username, c.name, (SELECT MAX(e.ts) FROM case_events e WHERE e.case_id = k.id AND e.user_id IS NOT NULL) AS last_user FROM cases k JOIN contacts c ON c.id = k.contact_id WHERE k.status = 'abierto'").all()).results || [];
   const resolvedToday = (await env.DB.prepare("SELECT COUNT(*) AS n FROM cases WHERE status = 'resuelto' AND closed_at >= ?").bind(start).first()).n;
@@ -564,7 +744,7 @@ async function teamStats(env, fromTs, toTs) {
       slow: slow.results || [], offers: offers.results || [], timeline: tl.results || [],
     });
   }
-  const waiting = await env.DB.prepare('SELECT COUNT(*) AS n, MIN(waiting_since) AS oldest FROM contacts WHERE waiting_since IS NOT NULL').first();
+  const waiting = await env.DB.prepare('SELECT COUNT(*) AS n, MIN(waiting_since) AS oldest FROM contacts WHERE waiting_since IS NOT NULL AND ' + NOT_WA).first();
   const appReplies = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE sent_by = 'app' AND ts >= ? AND ts < ?").bind(fromTs, toTs).first();
   const types = await env.DB.prepare('SELECT tag, COUNT(*) AS n FROM contacts WHERE last_msg_at >= ? AND last_msg_at < ? AND tag IS NOT NULL GROUP BY tag').bind(fromTs, toTs).all();
   return { users: out, waiting: waiting ? waiting.n : 0, oldestWaiting: waiting ? waiting.oldest : null, appReplies: appReplies ? appReplies.n : 0, types: types.results || [] };
@@ -572,7 +752,7 @@ async function teamStats(env, fromTs, toTs) {
 
 // ---------- API ----------
 async function api(req, env, ctx, url) {
-  const path = url.pathname;
+  let path = url.pathname; try { path = decodeURIComponent(path); } catch (e) { /* se deja tal cual */ }
   const method = req.method;
   const body = method === 'POST' ? await req.json().catch(() => ({})) : {};
 
@@ -617,7 +797,7 @@ async function api(req, env, ctx, url) {
     const last = Number(await getSetting(env, 'last_cron', '0'));
     if (now() - last > 5 * 60e3) { await setSetting(env, 'last_cron', String(now())); ctx.waitUntil(cron(env).then(() => importHistory(env, 2)).catch(() => {})); }
     const unread = isAdmin ? await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE seen = 0').first() : null;
-    const waiting = await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE waiting_since IS NOT NULL').first();
+    const waiting = await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE waiting_since IS NOT NULL AND ' + NOT_WA).first();
     return json({ ok: true, alerts: unread ? unread.n : 0, waiting: waiting ? waiting.n : 0 });
   }
 
@@ -628,6 +808,7 @@ async function api(req, env, ctx, url) {
     const filter = url.searchParams.get('filter') || 'todos';
     const q = '%' + (url.searchParams.get('q') || '').toLowerCase() + '%';
     let where = '(LOWER(COALESCE(c.username, \'\')) LIKE ? OR LOWER(COALESCE(c.name, \'\')) LIKE ?)';
+    where += url.searchParams.get('canal') === 'whatsapp' ? " AND c.platform = 'whatsapp'" : " AND COALESCE(c.platform, 'instagram') <> 'whatsapp'";
     if (filter === 'sin_responder') where += ' AND c.waiting_since IS NOT NULL';
     else if (['pregunta', 'compra', 'pago', 'problema'].includes(filter)) where += ' AND c.tag = \'' + filter + '\'';
     const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(q, q).all();
@@ -647,6 +828,7 @@ async function api(req, env, ctx, url) {
   if (mSend && method === 'POST') {
     const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mSend[1]).first();
     if (!c) return bad('No existe', 404);
+    if (isWa(c)) return bad(WA_ONLY_APP, 403);
     const text = String(body.text || '').trim();
     if (!text) return bad('Mensaje vacío');
     if (new TextEncoder().encode(text).length > 1000) return bad('El mensaje es muy largo (máximo 1000 letras). Divídelo en dos.');
@@ -676,6 +858,7 @@ async function api(req, env, ctx, url) {
   if (mOffer && method === 'POST') {
     const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mOffer[1]).first();
     if (!c) return bad('No existe', 404);
+    if (isWa(c)) return bad(WA_ONLY_APP, 403);
     const items = String(body.items || '').trim();
     const total = Math.round(Number(String(body.total || '').replace(/[^0-9]/g, '')));
     if (!items || !total) return bad('Falta el producto o el precio');
@@ -894,6 +1077,37 @@ async function api(req, env, ctx, url) {
     const r = await importHistory(env, Math.min(72, Math.max(1, Number(body.hours) || 48)));
     return json({ ok: true, ...r });
   }
+  if (path === '/api/diagnostico' && method === 'POST') {
+    // Pregunta a Meta qué ve la conexión guardada (sin mostrar nunca el token)
+    const accs = (await env.DB.prepare("SELECT * FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all()).results || [];
+    const out = [];
+    const probe = async (label, url, token) => {
+      try {
+        const r = await fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+        let t = await r.text();
+        if (token) t = t.split(token).join('[token]');
+        out.push({ label, status: r.status, body: t.replace(/access_token=[^&"]+/g, 'access_token=[token]').slice(0, 500) });
+      } catch (e) { out.push({ label, status: 0, body: shortErr(e) }); }
+    };
+    for (const acc of accs) {
+      const who = '@' + (acc.username || acc.id);
+      const tk = acc.token;
+      if (SECRET(env)) await probe(who + ' · permisos del token', GRAPH + '/debug_token?input_token=' + encodeURIComponent(tk) + '&access_token=' + encodeURIComponent(IGID(env) + '|' + SECRET(env)), null);
+      await probe(who + ' · quién es el token', GRAPH + '/me?fields=id,name', tk);
+      await probe(who + ' · cuenta de Instagram', GRAPH + '/' + acc.id + '?fields=id,username,name', tk);
+      await probe(who + ' · chats (Facebook)', GRAPH + '/' + acc.id + '/conversations?platform=instagram&fields=id,updated_time&limit=5', tk);
+      await probe(who + ' · chats (Instagram)', 'https://graph.instagram.com/v23.0/' + acc.id + '/conversations?platform=instagram&fields=id,updated_time&limit=5', tk);
+      await probe(who + ' · páginas', GRAPH + '/me/accounts?fields=id,name,instagram_business_account&limit=10', tk);
+    }
+    return json({ ok: true, out });
+  }
+  if (path === '/api/webhook-check' && method === 'POST') {
+    const accs = (await env.DB.prepare("SELECT * FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all()).results || [];
+    const results = [];
+    for (const acc of accs) results.push(await subscribeAccount(env, acc, acc.token));
+    const parse = (v) => { try { return JSON.parse(v); } catch (e) { return null; } };
+    return json({ ok: true, results, lastWebhook: parse(await getSetting(env, 'last_webhook', '')), lastUnknown: parse(await getSetting(env, 'last_unknown_webhook', '')), log: parse(await getSetting(env, 'webhook_log', '[]')) || [] });
+  }
   if (path === '/api/alerts') {
     const rows = await env.DB.prepare('SELECT * FROM alerts ORDER BY ts DESC LIMIT 100').all();
     return json({ alerts: rows.results || [] });
@@ -938,7 +1152,7 @@ async function api(req, env, ctx, url) {
     return json({ ok: true });
   }
   if (path === '/api/accounts') {
-    const rows = await env.DB.prepare('SELECT id, username, token_expires, created_at FROM accounts').all();
+    const rows = await env.DB.prepare("SELECT id, username, token_expires, created_at, page_id FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all();
     return json({ accounts: rows.results || [], appIdSet: !!CONFIG(env), secretSet: !!SECRET(env), aiSet: !!env.AI, redirect: url.origin + '/oauth/callback', webhook: url.origin + '/webhook', verify: await verifyToken(env), dbSet: !!env.DB });
   }
   if (path === '/api/settings' && method === 'GET') {
@@ -951,6 +1165,41 @@ async function api(req, env, ctx, url) {
   }
 
   return bad('No encontrado', 404);
+}
+
+// ---------- suscripción a mensajes nuevos (webhook) ----------
+// Suscribe la cuenta de Instagram y su página de Facebook a «messages» y deja el detalle de qué respondió Meta.
+async function subscribeAccount(env, acc, token) {
+  const steps = []; let ok = false; let pageId = acc.page_id || null;
+  try {
+    await igFetch('/' + acc.id + '/subscribed_apps?subscribed_fields=messages', token, { method: 'POST' });
+    steps.push('cuenta de Instagram suscrita'); ok = true;
+  } catch (e) { steps.push('cuenta de Instagram: ' + shortErr(e)); }
+  try {
+    const pages = await igFetch('/me/accounts?fields=id,name,access_token,instagram_business_account{id}&limit=50', token);
+    const pg = (pages.data || []).find((p) => p.instagram_business_account && String(p.instagram_business_account.id) === String(acc.id));
+    if (!pg) steps.push('página de Facebook: no aparece entre las páginas del permiso');
+    else {
+      pageId = pg.id;
+      await igFetch('/' + pg.id + '/subscribed_apps?subscribed_fields=messages,messaging_postbacks', pg.access_token || token, { method: 'POST' });
+      const chk = await igFetch('/' + pg.id + '/subscribed_apps', pg.access_token || token).catch(() => ({}));
+      const me = (chk.data || []).find((x) => String(x.id) === String(IGID(env)));
+      steps.push('página ' + (pg.name || pg.id) + (me ? ' suscrita (' + ((me.subscribed_fields || []).join(', ') || 'sin campos') + ')' : ' suscrita'));
+      ok = true;
+    }
+  } catch (e) { steps.push('página de Facebook: ' + shortErr(e)); }
+  if (pageId && pageId !== acc.page_id) await env.DB.prepare('UPDATE accounts SET page_id = ? WHERE id = ?').bind(pageId, acc.id).run();
+  return { account: '@' + (acc.username || acc.id), ok, detail: steps.join(' · ') };
+}
+
+// Cuentas de Instagram que entregó el permiso (primero las asignadas; si no hay, las de las páginas)
+async function listIgAccounts(token) {
+  try {
+    const l = await igFetch('/me/assigned_instagram_accounts?fields=id,username', token);
+    if (l.data && l.data.length) return l.data;
+  } catch (e) { /* se prueba con las páginas */ }
+  const pages = await igFetch('/me/accounts?fields=id,instagram_business_account{id,username}&limit=50', token);
+  return (pages.data || []).filter((p) => p.instagram_business_account).map((p) => ({ id: p.instagram_business_account.id, username: p.instagram_business_account.username, page_id: p.id }));
 }
 
 // ---------- conexión de Instagram (OAuth) ----------
@@ -979,15 +1228,16 @@ async function oauthCallback(req, env, url) {
       + '&redirect_uri=' + encodeURIComponent(url.origin + '/oauth/callback') + '&code=' + encodeURIComponent(code));
     const d1 = await r1.json();
     if (!d1.access_token) throw new Error((d1.error && d1.error.message) || 'Meta no entregó el permiso');
-    const list = await igFetch('/me/assigned_instagram_accounts?fields=id,username', d1.access_token);
-    const accs = list.data || [];
+    const accs = await listIgAccounts(d1.access_token);
     if (!accs.length) throw new Error('No se eligió ninguna cuenta de Instagram');
     const names = [];
+    // Se agregan o actualizan las cuentas elegidas; las que ya estaban conectadas se quedan
     for (const a of accs) {
-      await env.DB.prepare('INSERT INTO accounts (id, username, token, token_expires, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET username = excluded.username, token = excluded.token, token_expires = excluded.token_expires')
-        .bind(String(a.id), a.username || null, d1.access_token, d1.expires_in ? now() + d1.expires_in * 1000 : null, now()).run();
-      try { await igFetch('/' + a.id + '/subscribed_apps?subscribed_fields=messages', d1.access_token, { method: 'POST' }); names.push(a.username || a.id); }
-      catch (e) { names.push((a.username || a.id) + ' (sin avisos: ' + String(e.message).slice(0, 60) + ')'); }
+      await env.DB.prepare("INSERT INTO accounts (id, username, token, token_expires, created_at, platform, page_id) VALUES (?, ?, ?, ?, ?, 'instagram', ?) ON CONFLICT(id) DO UPDATE SET username = excluded.username, token = excluded.token, token_expires = excluded.token_expires, page_id = COALESCE(excluded.page_id, accounts.page_id)")
+        .bind(String(a.id), a.username || null, d1.access_token, d1.expires_in ? now() + d1.expires_in * 1000 : null, now(), a.page_id || null).run();
+      const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(String(a.id)).first();
+      const sub = await subscribeAccount(env, acc, d1.access_token);
+      names.push((a.username || a.id) + (sub.ok ? '' : ' (sin avisos de mensajes nuevos: ' + sub.detail.slice(0, 80) + ')'));
     }
     try { await importHistory(env, 48); } catch (e) { /* se puede reintentar desde Ajustes */ }
     return Response.redirect(url.origin + '/#ajustes?ok=' + encodeURIComponent(names.join(', ')), 302);
