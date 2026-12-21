@@ -71,3 +71,68 @@ ok((await call('/api/refunds',{amount:'24990',reason:'pagó doble',order_id:oid}
 {const r=(await call('/api/refunds')).d.refunds[0]; ok(r.boleta_folio==='1234'&&r.courier==='Starken','devolución trae boleta y courier');
  await call('/api/refunds/'+r.id+'/boleta',{}); await call('/api/refunds/'+r.id+'/pagada',{}); ok((await call('/api/refunds')).d.refunds[0].status==='pagada','devolución transferida');}
 ok(typeof (await call('/')).d==='string','sirve la página');
+// ---- traer chats: páginas chicas, reintento a la mitad y errores detallados ----
+{
+  const T = Date.now(); const seen = [];
+  globalThis.fetch = async (url, opts = {}) => { const u = String(url); seen.push(u);
+    const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s });
+    const lim = Number(new URL(u).searchParams.get('limit') || 0);
+    if (u.includes('/17841/conversations')) {
+      if (lim > 10) return J({ error: { message: "Please reduce the amount of data you're asking for, then retry your request" } }, 400);
+      return J({ data: [{ id: 'cv1', updated_time: new Date(T - 5 * 60000).toISOString(), participants: { data: [{ id: '17841', username: 'fashionstorevr' }, { id: '555', username: 'nueva.clienta' }] } },
+        { id: 'cv0', updated_time: new Date(T - 80 * 3600e3).toISOString(), participants: { data: [{ id: '17841' }, { id: '556' }] } }] });
+    }
+    if (u.includes('/cv1/messages')) return J({ data: [
+      { id: 'mA', created_time: new Date(T - 5 * 60000).toISOString(), from: { id: '555' }, message: '¿Tienen talla M?' },
+      { id: 'mB', created_time: new Date(T - 10 * 60000).toISOString(), from: { id: '17841' }, message: 'Hola! 💕' },
+      { id: 'mC', created_time: new Date(T - 60 * 3600e3).toISOString(), from: { id: '555' }, message: 'viejo' }] });
+    if (u.includes('/messages') && opts.method === 'POST') return J({ message_id: 'x' });
+    if (u.includes('subscribed_apps') && opts.method === 'POST') return J({ success: true });
+    if (u.includes('/me/accounts')) return J({ data: [{ id: 'PG1', name: 'Fashion Store', access_token: 'ptok', instagram_business_account: { id: '17841' } }] });
+    if (u.includes('/PG1/subscribed_apps')) return J({ data: [{ id: '2684485408692021', subscribed_fields: ['messages', 'messaging_postbacks'] }] });
+    if (u.includes('/oauth/access_token')) return J({ access_token: 'nuevo' });
+    if (u.includes('assigned_instagram_accounts')) return J({ data: [{ id: '17842', username: 'fashionistbymar' }] });
+    return J({}); };
+  const r = (await call('/api/import-history', { hours: 48 })).d;
+  ok(r.convs === 1 && r.msgs === 2 && r.errors.length === 0, 'trae chats aunque Meta pida menos datos: ' + JSON.stringify(r));
+  ok(r.halved >= 1 && seen.some((u) => u.includes('/17841/conversations') && /limit=10\b/.test(u)), 'reintenta con la mitad del límite');
+  ok(!seen.some((u) => u.includes('messages.limit')), 'no anida los mensajes dentro de la lista de chats');
+  const c5 = (await call('/api/contacts/555')).d; ok(c5.messages.length === 2 && c5.contact.waiting_since && c5.contact.tag === 'pregunta', 'chat importado: 2 mensajes de hoy, esperando y con etiqueta');
+  const r2 = (await call('/api/import-history', { hours: 48 })).d; ok(r2.convs === 0 && r2.upToDate === 1, 'segunda vuelta: el chat ya está al día');
+  // error detallado
+  const old = globalThis.fetch; globalThis.fetch = async (u, o) => String(u).includes('/conversations') ? new Response(JSON.stringify({ error: { message: 'Permiso faltante' } }), { status: 403 }) : old(u, o);
+  const r3 = (await call('/api/import-history', { hours: 48 })).d; ok(r3.errors[0] === '@fashionstorevr · lista de chats: Permiso faltante', 'devuelve el error con la cuenta y el paso');
+  globalThis.fetch = old;
+  // revisión del webhook
+  const w = (await call('/api/webhook-check', {})).d;
+  ok(w.results.length === 1 && w.results[0].ok && /página Fashion Store suscrita/.test(w.results[0].detail) && w.lastWebhook && w.lastWebhook.t, 'revisa la suscripción y muestra el último aviso: ' + w.results[0].detail);
+  ok(db.prepare("SELECT page_id FROM accounts WHERE id='17841'").get().page_id === 'PG1', 'guarda la página enlazada');
+  // segunda cuenta por OAuth: se agrega sin borrar la primera
+  db.prepare("INSERT INTO settings (key, value) VALUES ('oauth_state', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run('st1|' + (Date.now() + 60000));
+  const oc = await W.fetch(new Request('https://mcm.test/oauth/callback?state=st1&code=abc', { headers: { cookie } }), env, ctx); await Promise.all(ctx.w); ctx.w = [];
+  const accs = (await call('/api/accounts')).d.accounts.map((a) => a.username).sort().join(',');
+  ok(oc.status === 302 && /ok=/.test(oc.headers.get('location')) && accs === 'fashionistbymar,fashionstorevr', 'conectar otra cuenta suma, no reemplaza: ' + accs);
+}
+// ---- WhatsApp: solo lectura ----
+{
+  const posts = [];
+  const prevFetch = globalThis.fetch; globalThis.fetch = async (u, o = {}) => { if (o.method === 'POST') posts.push(String(u)); return prevFetch(u, o); };
+  const sign = (b) => 'sha256=' + crypto.createHmac('sha256', 'secreto').update(b).digest('hex');
+  const ts = Math.floor(Date.now() / 1000);
+  const wa = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: 'WABA1', changes: [{ field: 'messages', value: { messaging_product: 'whatsapp', metadata: { display_phone_number: '56900000000', phone_number_id: 'PN1' },
+    contacts: [{ wa_id: '56912345678', profile: { name: 'Carla' } }], messages: [{ from: '56912345678', id: 'wamid.1', timestamp: String(ts - 60), type: 'text', text: { body: 'Hola, ¿cuánto cuesta el vestido?' } }] } }] }] });
+  ok((await call('/webhook', wa, { 'x-hub-signature-256': sign(wa) })).s === 200, 'acepta aviso de WhatsApp');
+  const lw = (await call('/api/contacts?canal=whatsapp')).d.contacts; ok(lw.length === 1 && lw[0].id === 'wa:56912345678' && lw[0].name === 'Carla' && lw[0].platform === 'whatsapp' && lw[0].tag === 'pregunta', 'clienta de WhatsApp en su pestaña');
+  ok(!(await call('/api/contacts')).d.contacts.some((c) => c.id.startsWith('wa:')), 'la pestaña Instagram no muestra WhatsApp');
+  ok((await call('/api/contacts/wa%3A56912345678/send', { text: 'hola' })).s === 403, 'no se puede responder WhatsApp desde el sistema');
+  ok((await call('/api/contacts/wa:56912345678/offer', { items: 'Vestido', total: '19990' })).s === 403, 'no se ofrecen pedidos por WhatsApp');
+  const wp = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: 'WABA1', changes: [{ field: 'messages', value: { metadata: { display_phone_number: '56900000000' }, contacts: [{ wa_id: '56912345678', profile: { name: 'Carla' } }],
+    messages: [{ from: '56912345678', id: 'wamid.2', timestamp: String(ts - 30), type: 'text', text: { body: 'Me llegó el vestido roto, necesito devolución' } }] } }] }] });
+  await call('/webhook', wp, { 'x-hub-signature-256': sign(wp) });
+  ok((await call('/api/cases')).d.cases.some((k) => k.contact_id === 'wa:56912345678'), 'problema por WhatsApp crea caso para Mar');
+  ok(!posts.some((u) => u.includes('/messages')), 'no se envió ningún mensaje automático a WhatsApp');
+  const echo = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: 'WABA1', changes: [{ field: 'smb_message_echoes', value: { metadata: { display_phone_number: '56900000000' }, message_echoes: [{ from: '56900000000', to: '56912345678', id: 'wamid.3', timestamp: String(ts), type: 'text', text: { body: 'Hola Carla, te ayudo' } }] } }] }] });
+  await call('/webhook', echo, { 'x-hub-signature-256': sign(echo) });
+  const dw = (await call('/api/contacts/wa%3A56912345678')).d; ok(dw.messages.length === 3 && dw.messages.at(-1).direction === 'out' && !dw.contact.waiting_since, 'respuesta hecha en la app de WhatsApp se ve y quita la espera');
+  globalThis.fetch = prevFetch;
+}
