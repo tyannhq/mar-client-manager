@@ -56,7 +56,7 @@ a.btn-wsp{display:inline-block;background:#25a244;color:#fff;font-weight:700;bor
 .ev{border-left:3px solid var(--rose2);padding:2px 0 10px 12px;margin-left:4px}.ev b{display:block}
 .alert{padding:10px 12px;border-bottom:1px solid var(--line)}.alert.new{background:#fff9fb}
 .modal{position:fixed;inset:0;background:rgba(40,25,30,.35);display:flex;align-items:center;justify-content:center;z-index:9}
-.modal .card{width:420px;max-width:92vw}
+.modal .card{width:420px;max-width:92vw;max-height:90vh;overflow:auto}
 .toast{position:fixed;bottom:20px;right:20px;background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;z-index:10}
 .login{max-width:360px;margin:12vh auto}
 table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;font-size:13px}
@@ -641,7 +641,7 @@ async function viewSettings() {
     <div class="card" style="margin-bottom:14px"><h2>Cuentas de Instagram</h2>
     ${a.accounts.map((x) => `<div class="row" style="padding:6px 0"><span class="chip ig">@${esc(x.username || x.id)}</span><span class="small mute grow">${x.token_expires ? 'permiso vence ' + new Date(x.token_expires).toLocaleDateString('es-CL') : 'conectada, el permiso no vence'}</span></div>`).join('') || '<p class="mute">Ninguna conectada todavía.</p>'}
     <p class="small mute">Presiona el botón, entra con tu Facebook o Instagram y marca las cuentas de Instagram de la tienda. Puedes marcar las dos de una vez.</p>
-    <button class="sec" id="imp48" ${a.accounts.length ? '' : 'disabled'}>Traer chats de hoy y ayer</button> <button class="sec" id="whk" ${a.accounts.length ? '' : 'disabled'}>Revisar avisos de mensajes nuevos</button> <button id="conn" ${a.appIdSet && a.secretSet ? '' : 'disabled'}>Conectar cuenta de Instagram</button>
+    <button class="sec" id="imp48" ${a.accounts.length ? '' : 'disabled'}>Traer chats de hoy y ayer</button> <button class="sec" id="whk" ${a.accounts.length ? '' : 'disabled'}>Revisar avisos de mensajes nuevos</button> <button class="sec" id="diag" ${a.accounts.length ? '' : 'disabled'}>Diagnóstico</button> <button id="conn" ${a.appIdSet && a.secretSet ? '' : 'disabled'}>Conectar cuenta de Instagram</button>
     ${a.appIdSet && a.secretSet ? '' : '<p class="small" style="color:var(--red)">Falta la clave secreta de la app o la configuración de inicio de sesión en Cloudflare.</p>'}
     <p class="small mute">Datos para la app de Meta · Redirect: <code>${esc(a.redirect)}</code> · Webhook: <code>${esc(a.webhook)}</code> · Palabra de verificación: <code>${esc(a.verify || 'aparece cuando esté la clave secreta')}</code> <button class="cp" id="cpv">Copiar</button> · IA para resumir problemas: ${a.aiSet ? 'activa' : 'no conectada (usa palabras clave)'}</p></div>
     <div class="card" style="margin-bottom:14px"><h2>Datos de transferencia</h2><p class="small mute">Se mandan solos cuando la clienta elige «Transferencia».</p><textarea id="tr" rows="6" placeholder="Nombre, RUT, banco, tipo y número de cuenta, correo">${esc(s.transfer_text)}</textarea><p></p><button id="svtr">Guardar</button></div>
@@ -659,6 +659,14 @@ async function viewSettings() {
         ${r.errors.length ? `<p style="color:var(--red)"><b>Errores:</b></p><ul class="small">${r.errors.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="small" style="color:var(--green)">Sin errores.</p>'}<div class="row"><span class="grow"></span><button id="mx">Listo</button></div>`, (w) => { w.querySelector('#mx').onclick = () => w.remove(); });
     } catch (e) { toast(e.message); }
     viewSettings();
+  };
+  $('#diag').onclick = async () => {
+    $('#diag').disabled = true; $('#diag').textContent = 'Preguntando a Meta…';
+    try {
+      const r = await api('/api/diagnostico', {});
+      modal(`<h2>Diagnóstico</h2><p class="small mute">Mándale una foto de esto a quien te ayuda. No muestra claves.</p>${r.out.map((x) => `<p class="small"><b>${esc(x.label)}</b> · ${x.status}<br><code style="word-break:break-all">${esc(x.body)}</code></p>`).join('')}<div class="row"><span class="grow"></span><button id="mx">Listo</button></div>`, (w) => { w.querySelector('#mx').onclick = () => w.remove(); });
+    } catch (e) { toast(e.message); }
+    $('#diag').disabled = false; $('#diag').textContent = 'Diagnóstico';
   };
   $('#whk').onclick = async () => {
     $('#whk').disabled = true; $('#whk').textContent = 'Revisando…';

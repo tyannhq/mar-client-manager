@@ -1064,6 +1064,30 @@ async function api(req, env, ctx, url) {
     const r = await importHistory(env, Math.min(72, Math.max(1, Number(body.hours) || 48)));
     return json({ ok: true, ...r });
   }
+  if (path === '/api/diagnostico' && method === 'POST') {
+    // Pregunta a Meta qué ve la conexión guardada (sin mostrar nunca el token)
+    const accs = (await env.DB.prepare("SELECT * FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all()).results || [];
+    const out = [];
+    const probe = async (label, url, token) => {
+      try {
+        const r = await fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+        let t = await r.text();
+        if (token) t = t.split(token).join('[token]');
+        out.push({ label, status: r.status, body: t.replace(/access_token=[^&"]+/g, 'access_token=[token]').slice(0, 500) });
+      } catch (e) { out.push({ label, status: 0, body: shortErr(e) }); }
+    };
+    for (const acc of accs) {
+      const who = '@' + (acc.username || acc.id);
+      const tk = acc.token;
+      if (SECRET(env)) await probe(who + ' · permisos del token', GRAPH + '/debug_token?input_token=' + encodeURIComponent(tk) + '&access_token=' + encodeURIComponent(IGID(env) + '|' + SECRET(env)), null);
+      await probe(who + ' · quién es el token', GRAPH + '/me?fields=id,name', tk);
+      await probe(who + ' · cuenta de Instagram', GRAPH + '/' + acc.id + '?fields=id,username,name', tk);
+      await probe(who + ' · chats (Facebook)', GRAPH + '/' + acc.id + '/conversations?platform=instagram&fields=id,updated_time&limit=5', tk);
+      await probe(who + ' · chats (Instagram)', 'https://graph.instagram.com/v23.0/' + acc.id + '/conversations?platform=instagram&fields=id,updated_time&limit=5', tk);
+      await probe(who + ' · páginas', GRAPH + '/me/accounts?fields=id,name,instagram_business_account&limit=10', tk);
+    }
+    return json({ ok: true, out });
+  }
   if (path === '/api/webhook-check' && method === 'POST') {
     const accs = (await env.DB.prepare("SELECT * FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all()).results || [];
     const results = [];
