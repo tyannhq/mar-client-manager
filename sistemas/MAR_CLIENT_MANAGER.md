@@ -24,11 +24,12 @@ Bandeja de mensajes y ventas de Fashion Store by Mar.
 ### 1. «Traer chats de hoy y ayer» (error «Please reduce the amount of data…»)
 - Antes: la lista de chats pedía 50 por vez y cada chat traía sus mensajes anidados (`messages.limit(25){…attachments}`).
 - Ahora:
-  1. `/{ig-id}/conversations?platform=instagram` con `limit=20`, solo `id,updated_time,participants`, siguiendo `paging.next`.
+  1. Lista de chats por la **fanpage** (`/{page-id}/conversations?platform=instagram`, con el permiso de la página). Si no muestra chats, por la cuenta (`/{ig-id}/conversations`). Siempre con `limit=20`, solo `id,updated_time,participants` y siguiendo `paging.next`.
   2. Por chat: `/{conversation-id}/messages?fields=id,created_time,from,to,message&limit=20`, paginando solo hasta salir de la ventana (48 h).
   3. Si Meta responde «reduce the amount of data», se reintenta con la mitad del `limit` (20 → 10 → 5 …).
   4. Tope de 40 consultas a Meta por vuelta. Si quedan chats, el aviso dice «presiona otra vez». Los chats ya al día no se vuelven a pedir, así cada vuelta avanza.
-  5. El resultado se muestra en una ventana: chats y mensajes traídos, chats ya al día y la lista de errores con cuenta y paso (`@cuenta · lista de chats: …` o `@cuenta · chat usuario: …`).
+  5. La ventana también muestra, por cuenta, cuántos chats mostró Meta, el más reciente y por qué vía.
+  6. El resultado se muestra en una ventana: chats y mensajes traídos, chats ya al día y la lista de errores con cuenta y paso (`@cuenta · lista de chats: …` o `@cuenta · chat usuario: …`).
 
 ### 2. Mensajes nuevos por webhook
 - Al conectar una cuenta y con el botón nuevo **Ajustes → «Revisar avisos de mensajes nuevos»** se suscribe:

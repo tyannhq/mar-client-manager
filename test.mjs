@@ -147,6 +147,6 @@ ok(typeof (await call('/')).d==='string','sirve la página');
     if (u.includes('/cv9/messages')) return J({ data: [{ id: 'mZ', created_time: new Date(T - 60000).toISOString(), from: { id: '777' }, message: 'hola' }] });
     return prev(url, o); };
   const r = (await call('/api/import-history', { hours: 48 })).d;
-  ok(r.convs === 1 && r.seen[0].listed === 1 && /página Fashion Store: 1 chats/.test(r.seen[0].via.join(' ')), 'si la cuenta no muestra chats, los trae por la página: ' + JSON.stringify(r.seen));
+  ok(r.convs === 1 && r.seen[0].listed === 1 && /fanpage Fashion Store: 1 chats/.test(r.seen[0].via.join(' ')), 'trae los chats por la fanpage: ' + JSON.stringify(r.seen));
   globalThis.fetch = prev;
 }

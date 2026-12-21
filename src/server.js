@@ -558,24 +558,24 @@ async function importHistory(env, hours, opts = {}) {
   outer:
   for (const acc of accs) {
     const who = '@' + (acc.username || acc.id);
-    // Primero se pide con la cuenta de Instagram; si Meta no muestra chats, se pide por la página de Facebook
-    const tries = [{ via: 'cuenta de Instagram', path: '/' + acc.id + FIELDS, token: acc.token }];
+    // Primero se pide por la fanpage de Facebook (Meta la mantiene más al día); si no muestra chats, por la cuenta de Instagram
     const info = { account: who, listed: 0, recent: 0, newest: null, via: [] };
     seen.push(info);
-    for (let t = 0; t < 2; t++) {
-      const src = tries[t];
-      if (!src) {
-        try {
-          const pg = await linkedPage(acc, budget);
-          if (!pg) { info.via.push('página de Facebook: no aparece entre las páginas del permiso'); break; }
-          if (pg.id !== acc.page_id) await env.DB.prepare('UPDATE accounts SET page_id = ? WHERE id = ?').bind(pg.id, acc.id).run();
-          tries.push({ via: 'página ' + (pg.name || pg.id), path: '/' + pg.id + FIELDS, token: pg.access_token || acc.token });
-          t--; continue;
-        } catch (e) {
-          if (e.message === BUDGET_MSG) { incomplete = true; break outer; }
-          info.via.push('página de Facebook: ' + shortErr(e)); break;
-        }
+    const tries = [];
+    try {
+      const pg = await linkedPage(acc, budget);
+      if (!pg) info.via.push('fanpage: no aparece entre las páginas del permiso');
+      else {
+        if (pg.id !== acc.page_id) await env.DB.prepare('UPDATE accounts SET page_id = ? WHERE id = ?').bind(pg.id, acc.id).run();
+        tries.push({ via: 'fanpage ' + (pg.name || pg.id), path: '/' + pg.id + FIELDS, token: pg.access_token || acc.token });
       }
+    } catch (e) {
+      if (e.message === BUDGET_MSG) { incomplete = true; break; }
+      info.via.push('fanpage: ' + shortErr(e));
+    }
+    tries.push({ via: 'cuenta de Instagram', path: '/' + acc.id + FIELDS, token: acc.token });
+    for (let t = 0; t < tries.length; t++) {
+      const src = tries[t];
       let next = src.path, limit = 20, pages = 0, listed = 0;
       try {
         while (next && pages < 10) {
@@ -603,7 +603,7 @@ async function importHistory(env, hours, opts = {}) {
       } catch (e) {
         if (e.message === BUDGET_MSG) { info.via.push(src.via + ': ' + listed + ' chats (faltan)'); incomplete = true; break outer; }
         info.via.push(src.via + ': ' + shortErr(e));
-        if (t === 0) continue; // se prueba por la página
+        if (t < tries.length - 1) continue; // se prueba la otra forma
         errors.push(who + ' · lista de chats: ' + shortErr(e));
       }
       info.listed += listed;
