@@ -1,0 +1,1037 @@
+// MAR CLIENT MANAGER — servidor (Cloudflare Worker + D1 + Workers AI)
+// Fashion Store by Mar · 2026
+// Variables del Worker:
+//   DB            -> base de datos D1 (binding)
+//   AI            -> Workers AI (binding, opcional)
+//   IG_APP_ID     -> Instagram App ID (texto)
+//   IG_APP_SECRET -> Instagram App Secret (secreto, lo pega Mar)
+//   VERIFY_TOKEN  -> palabra para verificar el webhook (texto)
+
+const IGID = (env) => env.META_APP_ID || env.IG_APP_ID || '2684485408692021';
+const CONFIG = (env) => env.IG_CONFIG_ID || '1671501650490370';
+const SECRET = (env) => env.META_APP_SECRET || env.IG_APP_SECRET || '';
+const GRAPH = 'https://graph.facebook.com/v26.0';
+const TZ = 'America/Santiago';
+const PROBLEM_AUTO_TEXT = 'Hola cariño, ¿cómo estás? No te preocupes, vamos a responder a la brevedad a tu mensaje para darte una solución lo más rápido posible.';
+
+const DEFAULT_TRANSFER = 'Datos para la transferencia:\nSV CORP SPA\nRUT 77.364.472-1\nMercado Pago · Cuenta Vista 1050612759\nfashionstorecontact@gmail.com\n\nNecesito tus datos en orden: Nombre, RUT, Teléfono, Destino y Mail 💕';
+
+const PROBLEM_TYPES = {
+  retrasado: 'Pedido retrasado',
+  incompleto: 'Pedido incompleto',
+  robo: 'Robo o asalto',
+  envio_caro: 'Envío muy caro',
+  demora: 'Se demoró mucho',
+  equivocado: 'Producto equivocado o con falla',
+  otro: 'Otro problema',
+};
+
+// Palabras que indican un problema (respaldo si la IA no está disponible)
+const PROBLEM_RULES = [
+  ['robo', /(robad|asalt|me robaron|hurt)/i],
+  ['envio_caro', /(env[ií]o .*caro|muy caro el env|caro el despacho|cobraron mucho.*env|precio del env)/i],
+  ['incompleto', /(falt[aó]|incomplet|no ven[ií]a|no lleg[oó] (el|la|uno|una)|me lleg[oó] solo)/i],
+  ['equivocado', /(equivocad|no es (el|la) que|otro (color|modelo|producto)|fall[ao]|roto|rota|da[ñn]ad|defect|mancha)/i],
+  ['retrasado', /(no (me )?ha llegado|no llega|no me lleg[oó]|no se mueve|sin movimiento|retras|atrasad|perdid|d[oó]nde est[aá] mi|seguimiento|anulad|starken)/i],
+  ['demora', /(nadie (me )?responde|no me responden|me dejaron en visto|hace d[ií]as|cu[aá]nto se demora|tanto tiempo)/i],
+  ['otro', /(problema|reclamo|necesito que me ayudes|ayuda con mi pedido|molesta|devoluci[oó]n|reembolso|devuelvan)/i],
+];
+
+// Palabra de verificación del webhook: sale de la clave secreta de la app (nadie la escribe a mano en Cloudflare)
+async function verifyToken(env) {
+  if (env.VERIFY_TOKEN) return env.VERIFY_TOKEN;
+  if (!SECRET(env)) return null;
+  return 'mcm' + (await hmacHex(SECRET(env), 'mar-client-manager-verify')).slice(0, 24);
+}
+
+// ---------- utilidades ----------
+const now = () => Date.now();
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
+const bad = (msg, status = 400) => json({ error: msg }, status);
+const uid = () => crypto.randomUUID();
+
+function b64(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))); }
+function hex(buf) { return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join(''); }
+
+async function hashPassword(password, salt) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 10000 }, key, 256);
+  return b64(bits);
+}
+
+async function hmacHex(secret, body) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body)));
+}
+
+function timingSafeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let r = 0;
+  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+
+function getCookie(req, name) {
+  const c = req.headers.get('cookie') || '';
+  const m = c.match(new RegExp('(?:^|; )' + name + '=([^;]+)'));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+// Fecha/hora en Chile
+function chileParts(ts) {
+  const f = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const p = Object.fromEntries(f.formatToParts(new Date(ts)).map((x) => [x.type, x.value]));
+  return { date: p.year + '-' + p.month + '-' + p.day, hour: Number(p.hour) % 24, minute: Number(p.minute) };
+}
+
+// ---------- base de datos ----------
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL, active INTEGER DEFAULT 1, created_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, username TEXT, token TEXT NOT NULL, token_expires INTEGER, platform TEXT DEFAULT 'instagram', created_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, username TEXT, name TEXT, last_msg_at INTEGER, last_in_at INTEGER, last_out_at INTEGER, waiting_since INTEGER, tag TEXT, last_text TEXT)`,
+  `CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, contact_id TEXT NOT NULL, account_id TEXT NOT NULL, direction TEXT NOT NULL, text TEXT, attachment TEXT, ts INTEGER NOT NULL, sent_by TEXT, response_secs INTEGER, mid TEXT)`,
+  `CREATE INDEX IF NOT EXISTS idx_msg_contact ON messages (contact_id, ts)`,
+  `CREATE INDEX IF NOT EXISTS idx_msg_mid ON messages (mid)`,
+  `CREATE TABLE IF NOT EXISTS activity (user_id TEXT NOT NULL, minute INTEGER NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (user_id, minute))`,
+  `CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, contact_id TEXT NOT NULL, account_id TEXT NOT NULL, items TEXT, total INTEGER, status TEXT NOT NULL, pay_method TEXT, created_by TEXT, created_at INTEGER, updated_at INTEGER, reminder_sent INTEGER DEFAULT 0, risk_alerted INTEGER DEFAULT 0, reviewed_by TEXT, review_note TEXT, shipped_at INTEGER, shipped_by TEXT, boleta TEXT, boleta_folio TEXT, courier TEXT)`,
+  `CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, usuario TEXT, ukey TEXT UNIQUE, red TEXT, nombre TEXT, rut TEXT, telefono TEXT, direccion TEXT, comuna TEXT, mail TEXT, obs TEXT, origen TEXT, updated_at INTEGER, updated_by TEXT)`,
+  `CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY, contact_id TEXT NOT NULL, account_id TEXT NOT NULL, type TEXT, summary TEXT, status TEXT NOT NULL, created_at INTEGER, closed_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS case_events (id TEXT PRIMARY KEY, case_id TEXT NOT NULL, ts INTEGER, title TEXT, detail TEXT, user_id TEXT)`,
+  `CREATE TABLE IF NOT EXISTS pickups (id TEXT PRIMARY KEY, contact_id TEXT, name TEXT, items TEXT, when_ts INTEGER, paid INTEGER, status TEXT NOT NULL, created_by TEXT, created_at INTEGER, morning_alert INTEGER DEFAULT 0, soon_alert INTEGER DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, ts INTEGER, kind TEXT, text TEXT, link TEXT, seen INTEGER DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS refunds (id TEXT PRIMARY KEY, contact_id TEXT, order_id TEXT, case_id TEXT, name TEXT, amount INTEGER, reason TEXT, status TEXT NOT NULL, boleta_folio TEXT, boleta_anulada INTEGER DEFAULT 0, preingreso_anulado INTEGER DEFAULT 0, courier TEXT, created_by TEXT, created_at INTEGER, done_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
+];
+
+const MIGRATIONS = [
+  'ALTER TABLE contacts ADD COLUMN slow_alerted INTEGER',
+];
+
+async function ensureSchema(env) {
+  if (globalThis.__schemaOk) return;
+  await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+  for (const m of MIGRATIONS) { try { await env.DB.prepare(m).run(); } catch (e) { /* ya aplicada */ } }
+  globalThis.__schemaOk = true;
+}
+
+async function getSetting(env, key, def = '') {
+  const r = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first();
+  return r ? r.value : def;
+}
+async function setSetting(env, key, value) {
+  await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(key, value).run();
+}
+
+async function addAlert(env, kind, text, link = '') {
+  await env.DB.prepare('INSERT INTO alerts (id, ts, kind, text, link) VALUES (?, ?, ?, ?, ?)').bind(uid(), now(), kind, text, link).run();
+}
+
+// ---------- sesión ----------
+async function currentUser(req, env) {
+  const token = getCookie(req, 'mcm');
+  if (!token) return null;
+  const row = await env.DB.prepare('SELECT u.id, u.name, u.username, u.role, u.active, s.expires FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?').bind(token).first();
+  if (!row || row.expires < now() || !row.active) return null;
+  return row;
+}
+
+// ---------- Instagram ----------
+async function igFetch(path, token, opts = {}) {
+  const url = path.startsWith('http') ? path : GRAPH + path;
+  const res = await fetch(url, { ...opts, headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json', ...(opts.headers || {}) } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data.error && data.error.message) || ('Instagram respondió ' + res.status));
+  return data;
+}
+
+async function sendInstagram(env, contact, message, sentBy) {
+  const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(contact.account_id).first();
+  if (!acc) throw new Error('La cuenta de Instagram no está conectada');
+  const data = await igFetch('/' + acc.id + '/messages', acc.token, { method: 'POST', body: JSON.stringify({ recipient: { id: contact.id }, message }) });
+  const ts = now();
+  let responseSecs = null;
+  if (sentBy && sentBy !== 'auto' && contact.waiting_since) responseSecs = Math.round((ts - contact.waiting_since) / 1000);
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, response_secs, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(uid(), contact.id, contact.account_id, 'out', message.text || '[archivo]', ts, sentBy || 'auto', responseSecs, data.message_id || null),
+    env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_out_at = ?, waiting_since = CASE WHEN ? = \'auto\' THEN waiting_since ELSE NULL END, last_text = ? WHERE id = ?')
+      .bind(ts, ts, sentBy || 'auto', message.text || '[archivo]', contact.id),
+  ]);
+  return data;
+}
+
+async function fetchProfile(env, accountId, igsid) {
+  try {
+    const acc = await env.DB.prepare('SELECT token FROM accounts WHERE id = ?').bind(accountId).first();
+    if (!acc) return {};
+    return await igFetch('/' + igsid + '?fields=name,username', acc.token);
+  } catch (e) {
+    return {};
+  }
+}
+
+// ---------- detección de problemas ----------
+function detectByRules(text) {
+  for (const [type, re] of PROBLEM_RULES) if (re.test(text)) return type;
+  return null;
+}
+
+async function classifyWithAI(env, text) {
+  if (!env.AI) return null;
+  try {
+    const prompt = 'Eres el asistente de una tienda de ropa en Chile. Lee el mensaje de una clienta y responde SOLO un JSON de una línea con dos campos: '
+      + '"tipo" (uno de: retrasado, incompleto, robo, envio_caro, demora, equivocado, otro, ninguno) y "resumen" (máximo 25 palabras, en español simple, qué le pasa y qué pide). '
+      + 'Usa "ninguno" si no es un reclamo ni un problema. Mensaje: """' + text.slice(0, 800) + '"""';
+    const out = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', { messages: [{ role: 'user', content: prompt }], max_tokens: 120 });
+    const raw = (out && (out.response || out.result || '')) + '';
+    const m = raw.match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    const j = JSON.parse(m[0]);
+    if (!j.tipo || j.tipo === 'ninguno' || !PROBLEM_TYPES[j.tipo]) return { none: true };
+    return { type: j.tipo, summary: String(j.resumen || '').slice(0, 300) };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function handleProblem(env, contact, text) {
+  const ruleType = detectByRules(text);
+  if (!ruleType) return;
+  const open = await env.DB.prepare("SELECT * FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(contact.id).first();
+  if (open) {
+    await env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)')
+      .bind(uid(), open.id, now(), 'La clienta escribió de nuevo', text.slice(0, 300)).run();
+    return;
+  }
+  const ai = await classifyWithAI(env, text);
+  if (ai && ai.none) return; // la IA dice que no es un problema
+  const type = (ai && ai.type) || ruleType;
+  const summary = (ai && ai.summary) || text.slice(0, 200);
+  const caseId = uid();
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO cases (id, contact_id, account_id, type, summary, status, created_at) VALUES (?, ?, ?, ?, ?, 'abierto', ?)")
+      .bind(caseId, contact.id, contact.account_id, type, summary, t),
+    env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)')
+      .bind(uid(), caseId, t, 'Problema detectado', '"' + text.slice(0, 300) + '"'),
+    env.DB.prepare("UPDATE contacts SET tag = 'problema' WHERE id = ?").bind(contact.id),
+  ]);
+  try {
+    await sendInstagram(env, contact, { text: PROBLEM_AUTO_TEXT }, 'auto');
+    await env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)')
+      .bind(uid(), caseId, now(), 'Respuesta automática enviada', PROBLEM_AUTO_TEXT).run();
+  } catch (e) {
+    await env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)')
+      .bind(uid(), caseId, now(), 'No se pudo enviar la respuesta automática', String(e.message || e)).run();
+  }
+  const who = contact.username ? '@' + contact.username : (contact.name || 'Una clienta');
+  await addAlert(env, 'problema', 'Persona con problema: ' + who + ' · ' + PROBLEM_TYPES[type] + ' — ' + summary, 'problemas:' + caseId);
+}
+
+// ---------- fichas de clientas ----------
+function cleanClient(b) {
+  const t = (v, n = 200) => String(v == null ? '' : v).trim().slice(0, n);
+  return { usuario: t(b.usuario, 80).replace(/^@/, ''), red: t(b.red, 30) || 'Instagram', nombre: t(b.nombre, 120), rut: t(b.rut, 20), telefono: t(b.telefono, 30),
+    direccion: t(b.direccion, 300), comuna: t(b.comuna, 80), mail: t(b.mail, 120), obs: t(b.obs, 500), origen: t(b.origen, 80) };
+}
+
+// ---------- flujo de pedidos ----------
+function fmtMoney(n) { return '$' + Number(n || 0).toLocaleString('es-CL'); }
+
+async function handleQuickReply(env, contact, payload) {
+  const [action, orderId] = payload.split(':');
+  const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ? AND contact_id = ?').bind(orderId, contact.id).first();
+  if (!order) return;
+  const t = now();
+  if (action === 'OFFER_YES' && order.status === 'ofrecido') {
+    await env.DB.prepare("UPDATE orders SET status = 'no_pagado', updated_at = ? WHERE id = ?").bind(t, order.id).run();
+    await env.DB.prepare("UPDATE contacts SET tag = 'compra' WHERE id = ?").bind(contact.id).run();
+    await sendInstagram(env, contact, {
+      text: '¡Genial! 💕 ¿Cómo quieres pagar?',
+      quick_replies: [
+        { content_type: 'text', title: 'Transferencia', payload: 'PAY_TRANSFER:' + order.id },
+        { content_type: 'text', title: 'Tarjeta (+5%)', payload: 'PAY_CARD:' + order.id },
+      ],
+    }, 'auto');
+    await addAlert(env, 'pedido', 'Nuevo pedido sin pagar: ' + (contact.username ? '@' + contact.username : 'clienta') + ' · ' + (order.items || '') + ' · ' + fmtMoney(order.total), 'pedidos');
+  } else if (action === 'OFFER_NO' && order.status === 'ofrecido') {
+    await env.DB.prepare("UPDATE orders SET status = 'rechazado', updated_at = ? WHERE id = ?").bind(t, order.id).run();
+    await sendInstagram(env, contact, { text: '¡No hay problema! 💕 Si te tinca otra cosa, aquí estamos.' }, 'auto');
+  } else if (action === 'PAY_TRANSFER') {
+    const transfer = await getSetting(env, 'transfer_text', DEFAULT_TRANSFER);
+    await env.DB.prepare("UPDATE orders SET pay_method = 'transferencia', updated_at = ? WHERE id = ?").bind(t, order.id).run();
+    await sendInstagram(env, contact, { text: 'Total a pagar: ' + fmtMoney(order.total) + '\n\n' + transfer + '\n\nCuando transfieras, mándame el comprobante por aquí 💕' }, 'auto');
+  } else if (action === 'PAY_CARD') {
+    const total5 = Math.round((order.total || 0) * 1.05);
+    await env.DB.prepare("UPDATE orders SET pay_method = 'tarjeta', updated_at = ? WHERE id = ?").bind(t, order.id).run();
+    await sendInstagram(env, contact, { text: 'Perfecto 💕 El total con tarjeta es ' + fmtMoney(total5) + ' (incluye el 5%). En un momento te mando el link de pago.' }, 'auto');
+    await addAlert(env, 'pedido', 'Enviar link de pago con tarjeta a ' + (contact.username ? '@' + contact.username : 'clienta') + ' por ' + fmtMoney(total5), 'pedidos');
+  }
+}
+
+// ---------- webhook de Instagram ----------
+async function handleWebhook(req, env, ctx) {
+  const body = await req.text();
+  const sig = req.headers.get('x-hub-signature-256') || '';
+  if (!SECRET(env)) return new Response('sin secreto', { status: 500 });
+  const expected = 'sha256=' + (await hmacHex(SECRET(env), body));
+  if (!timingSafeEqual(sig, expected)) return new Response('firma inválida', { status: 401 });
+  let payload;
+  try { payload = JSON.parse(body); } catch (e) { return new Response('ok'); }
+  ctx.waitUntil(processWebhook(env, payload));
+  return new Response('EVENT_RECEIVED');
+}
+
+async function processWebhook(env, payload) {
+  for (const entry of payload.entry || []) {
+    let accountId = String(entry.id);
+    let acc = await env.DB.prepare('SELECT id FROM accounts WHERE id = ?').bind(accountId).first();
+    if (!acc) {
+      // por si Meta manda otro identificador de la cuenta: se busca por quien recibe o envía el mensaje
+      const ev0 = (entry.messaging || [])[0] || {};
+      for (const cand of [ev0.recipient && ev0.recipient.id, ev0.sender && ev0.sender.id]) {
+        if (cand) { acc = await env.DB.prepare('SELECT id FROM accounts WHERE id = ?').bind(String(cand)).first(); if (acc) { accountId = acc.id; break; } }
+      }
+      if (!acc) { await setSetting(env, 'last_unknown_webhook', JSON.stringify({ t: now(), id: entry.id })); continue; }
+    }
+    for (const ev of entry.messaging || []) {
+      try { await processEvent(env, accountId, ev); } catch (e) { console.log('error evento', e && e.message); }
+    }
+  }
+}
+
+async function processEvent(env, accountId, ev) {
+  const msg = ev.message;
+  if (!msg) return;
+  const ts = ev.timestamp || now();
+  const isEcho = !!msg.is_echo;
+  const contactId = String(isEcho ? ev.recipient.id : ev.sender.id);
+  if (contactId === accountId) return;
+
+  if (msg.mid) {
+    const dup = await env.DB.prepare('SELECT id FROM messages WHERE mid = ?').bind(msg.mid).first();
+    if (dup) return; // ya registrado (enviado desde el sistema)
+  }
+
+  let contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(contactId).first();
+  if (!contact) {
+    const prof = await fetchProfile(env, accountId, contactId);
+    await env.DB.prepare('INSERT INTO contacts (id, account_id, username, name, last_msg_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(contactId, accountId, prof.username || null, prof.name || null, ts).run();
+    contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(contactId).first();
+  }
+
+  const text = msg.text || '';
+  const att = (msg.attachments && msg.attachments[0]) ? msg.attachments[0] : null;
+  const attachment = att ? JSON.stringify({ type: att.type, url: att.payload && att.payload.url }) : null;
+  const shown = text || (att ? '[' + (att.type === 'image' ? 'foto' : att.type) + ']' : '');
+
+  if (isEcho) {
+    // Respuesta hecha fuera del sistema (desde la app de Instagram)
+    let responseSecs = contact.waiting_since ? Math.round((ts - contact.waiting_since) / 1000) : null;
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, attachment, ts, sent_by, response_secs, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(uid(), contactId, accountId, 'out', shown, attachment, ts, 'app', responseSecs, msg.mid || null),
+      env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_out_at = ?, waiting_since = NULL, last_text = ? WHERE id = ?').bind(ts, ts, shown, contactId),
+    ]);
+    return;
+  }
+
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, attachment, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(uid(), contactId, accountId, 'in', shown, attachment, ts, null, msg.mid || null),
+    env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = ?, waiting_since = COALESCE(waiting_since, ?), last_text = ? WHERE id = ?')
+      .bind(ts, ts, ts, shown, contactId),
+  ]);
+  contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(contactId).first();
+
+  if (msg.quick_reply && msg.quick_reply.payload) {
+    await handleQuickReply(env, contact, msg.quick_reply.payload);
+    return;
+  }
+
+  // Comprobante: foto o archivo mientras tiene un pedido sin pagar
+  if (att && (att.type === 'image' || att.type === 'file')) {
+    const order = await env.DB.prepare("SELECT * FROM orders WHERE contact_id = ? AND status = 'no_pagado' ORDER BY created_at DESC").bind(contactId).first();
+    if (order) {
+      await env.DB.prepare("UPDATE orders SET status = 'por_revisar', updated_at = ? WHERE id = ?").bind(now(), order.id).run();
+      await addAlert(env, 'pago', 'Comprobante recibido de ' + (contact.username ? '@' + contact.username : 'clienta') + ' por ' + fmtMoney(order.total) + ': revisar el pago', 'pedidos');
+      return;
+    }
+  }
+
+  if (text) {
+    if (!contact.tag) {
+      if (/(lo quiero|la quiero|me lo guardas|me la guardas|quiero comprar|c[oó]mo compro|lo compro|la compro|reserv)/i.test(text)) {
+        await env.DB.prepare("UPDATE contacts SET tag = 'compra' WHERE id = ?").bind(contactId).run();
+      } else if (/(precio|cu[aá]nto (vale|cuesta|sale)|tienen|talla|color|disponible|stock|queda)/i.test(text)) {
+        await env.DB.prepare("UPDATE contacts SET tag = 'pregunta' WHERE id = ?").bind(contactId).run();
+      }
+    }
+    await handleProblem(env, contact, text);
+  }
+}
+
+// ---------- traer conversaciones anteriores (hoy y ayer) ----------
+async function importHistory(env, hours) {
+  const since = now() - hours * 3600e3;
+  const accs = (await env.DB.prepare('SELECT * FROM accounts').all()).results || [];
+  let convs = 0, msgs = 0; const errors = [];
+  for (const acc of accs) {
+    try {
+      let url = '/' + acc.id + '/conversations?platform=instagram&limit=50&fields=id,updated_time,participants';
+      let pages = 0;
+      while (url && pages < 6) {
+        pages++;
+        const d = await igFetch(url, acc.token);
+        let stop = false;
+        for (const cv of d.data || []) {
+          if (Date.parse(cv.updated_time) < since) { stop = true; break; }
+          const other = ((cv.participants && cv.participants.data) || []).find((x) => String(x.id) !== String(acc.id) && x.username !== acc.username);
+          if (!other) continue;
+          const cid = String(other.id);
+          const md = await igFetch('/' + cv.id + '?fields=messages.limit(25){id,message,from,created_time,attachments}', acc.token);
+          const list = ((md.messages && md.messages.data) || []).slice().reverse();
+          if (!list.length) continue;
+          let c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first();
+          if (!c) await env.DB.prepare('INSERT INTO contacts (id, account_id, username, name) VALUES (?, ?, ?, ?)').bind(cid, acc.id, other.username || null, other.name || null).run();
+          let lastIn = null, lastOut = null, lastTs = 0, lastText = '', lastDir = '';
+          for (const m of list) {
+            const ts = Date.parse(m.created_time);
+            const dir = m.from && String(m.from.id) === cid ? 'in' : 'out';
+            const att = m.attachments && m.attachments.data && m.attachments.data[0];
+            const text = m.message || (att ? '[foto o archivo]' : '');
+            const dup = await env.DB.prepare('SELECT id FROM messages WHERE mid = ?').bind(m.id).first();
+            if (!dup) { await env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(uid(), cid, acc.id, dir, text, ts, dir === 'out' ? 'app' : null, m.id).run(); msgs++; }
+            if (dir === 'in') lastIn = ts; else lastOut = ts;
+            if (ts >= lastTs) { lastTs = ts; lastText = text; lastDir = dir; }
+          }
+          // ¿quedó esperando? (el último mensaje es de la clienta)
+          let waitFrom = null;
+          if (lastDir === 'in') { waitFrom = lastIn; for (let i = list.length - 1; i >= 0; i--) { const m = list[i]; if (m.from && String(m.from.id) === cid) waitFrom = Date.parse(m.created_time); else break; } }
+          await env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = COALESCE(?, last_in_at), last_out_at = COALESCE(?, last_out_at), waiting_since = ?, last_text = ? WHERE id = ?')
+            .bind(lastTs, lastIn, lastOut, waitFrom, lastText, cid).run();
+          // clasificar sin responder nada automático (son mensajes antiguos)
+          const incoming = list.filter((m) => m.from && String(m.from.id) === cid).map((m) => m.message || '').join('\n');
+          const contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first();
+          if (incoming && !contact.tag) {
+            const type = detectByRules(incoming);
+            if (type) {
+              const open = await env.DB.prepare("SELECT id FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(cid).first();
+              if (!open) {
+                const ai = await classifyWithAI(env, incoming.slice(-800));
+                if (!(ai && ai.none)) {
+                  const id = uid(); const tp = (ai && ai.type) || type;
+                  await env.DB.batch([
+                    env.DB.prepare("INSERT INTO cases (id, contact_id, account_id, type, summary, status, created_at) VALUES (?, ?, ?, ?, ?, 'abierto', ?)").bind(id, cid, acc.id, tp, (ai && ai.summary) || incoming.slice(-200), lastIn || lastTs),
+                    env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)').bind(uid(), id, lastIn || lastTs, 'Detectado al traer los chats anteriores', incoming.slice(-300)),
+                    env.DB.prepare("UPDATE contacts SET tag = 'problema' WHERE id = ?").bind(cid),
+                  ]);
+                }
+              }
+            } else if (/(lo quiero|la quiero|me lo guardas|me la guardas|quiero comprar|c[oó]mo compro|lo compro|la compro|reserv)/i.test(incoming)) {
+              await env.DB.prepare("UPDATE contacts SET tag = 'compra' WHERE id = ?").bind(cid).run();
+            } else if (/(precio|cu[aá]nto (vale|cuesta|sale)|tienen|talla|color|disponible|stock|queda)/i.test(incoming)) {
+              await env.DB.prepare("UPDATE contacts SET tag = 'pregunta' WHERE id = ?").bind(cid).run();
+            }
+          }
+          convs++;
+        }
+        url = !stop && d.paging && d.paging.next ? d.paging.next : null;
+      }
+    } catch (e) { errors.push('@' + (acc.username || acc.id) + ': ' + String(e.message || e).slice(0, 120)); }
+  }
+  return { convs, msgs, errors };
+}
+
+// ---------- tareas programadas (cada 15 minutos) ----------
+async function cron(env) {
+  await ensureSchema(env);
+  const t = now();
+  // 1) Pedidos sin pagar: recordatorio a las 20 h (dentro de la ventana de 24 h de Instagram)
+  const pend = await env.DB.prepare("SELECT o.*, c.username, c.last_in_at, c.id AS cid, c.account_id AS cacc, c.waiting_since FROM orders o JOIN contacts c ON c.id = o.contact_id WHERE o.status = 'no_pagado'").all();
+  for (const o of pend.results || []) {
+    const age = t - (o.updated_at || o.created_at);
+    if (!o.reminder_sent && age > 20 * 3600e3 && o.last_in_at && t - o.last_in_at < 23.5 * 3600e3) {
+      try {
+        await sendInstagram(env, { id: o.cid, account_id: o.cacc, waiting_since: o.waiting_since },
+          { text: 'Hola cariño 💕 Te recuerdo tu pedido: ' + (o.items || '') + ' por ' + fmtMoney(o.total) + '. ¿Te ayudo con algo para completar el pago?' }, 'auto');
+        await env.DB.prepare('UPDATE orders SET reminder_sent = 1 WHERE id = ?').bind(o.id).run();
+      } catch (e) { /* se reintenta en la próxima vuelta */ }
+    }
+    if (!o.risk_alerted && age > 48 * 3600e3) {
+      await addAlert(env, 'riesgo', 'Venta en riesgo: ' + (o.username ? '@' + o.username : 'clienta') + ' no ha pagado ' + fmtMoney(o.total) + ' hace más de 2 días', 'pedidos');
+      await env.DB.prepare('UPDATE orders SET risk_alerted = 1 WHERE id = ?').bind(o.id).run();
+    }
+  }
+  // 1b) Clientas esperando demasiado (3 veces la meta): aviso a la administradora, una vez
+  const goalMs = Math.max(1, Number(await getSetting(env, 'goal_min', '10')) || 10) * 60000;
+  const slow = await env.DB.prepare('SELECT id, username, name, waiting_since FROM contacts WHERE waiting_since IS NOT NULL AND waiting_since < ? AND (slow_alerted IS NULL OR slow_alerted < waiting_since)').bind(t - 3 * goalMs).all();
+  for (const c of slow.results || []) {
+    await addAlert(env, 'lento', (c.username ? '@' + c.username : (c.name || 'Una clienta')) + ' lleva ' + mm(t - c.waiting_since) + ' esperando respuesta', 'bandeja');
+    await env.DB.prepare('UPDATE contacts SET slow_alerted = ? WHERE id = ?').bind(t, c.id).run();
+  }
+  // 2) Retiros: aviso en la mañana del día, 30 minutos antes y "no vino"
+  const today = chileParts(t);
+  const pk = await env.DB.prepare("SELECT * FROM pickups WHERE status = 'agendado'").all();
+  for (const p of pk.results || []) {
+    const pDay = chileParts(p.when_ts).date;
+    const hh = chileParts(p.when_ts);
+    const hora = String(hh.hour).padStart(2, '0') + ':' + String(hh.minute).padStart(2, '0');
+    if (!p.morning_alert && pDay === today.date && today.hour >= 8) {
+      await addAlert(env, 'retiro', 'Hoy retira ' + p.name + ' a las ' + hora + ' · ' + (p.items || '') + (p.paid ? ' · pagado' : ' · paga al retirar'), 'retiros');
+      await env.DB.prepare('UPDATE pickups SET morning_alert = 1 WHERE id = ?').bind(p.id).run();
+    }
+    if (!p.soon_alert && p.when_ts - t <= 30 * 60e3 && p.when_ts - t > -15 * 60e3) {
+      await addAlert(env, 'retiro', 'En 30 minutos viene ' + p.name + ' a retirar (' + hora + ') · ' + (p.items || ''), 'retiros');
+      await env.DB.prepare('UPDATE pickups SET soon_alert = 1 WHERE id = ?').bind(p.id).run();
+    }
+    if (t - p.when_ts > 2 * 3600e3) {
+      await env.DB.prepare("UPDATE pickups SET status = 'no_vino' WHERE id = ?").bind(p.id).run();
+      await addAlert(env, 'retiro', p.name + ' no vino a retirar (' + hora + ')', 'retiros');
+    }
+  }
+  // 4) Limpieza
+  await env.DB.prepare('DELETE FROM sessions WHERE expires < ?').bind(t).run();
+}
+
+function dayStart(t) { const p = chileParts(t); return t - (p.hour * 3600e3 + p.minute * 60e3) - (t % 60000); }
+const who = (r) => (r.username ? '@' + r.username : (r.name || 'una clienta'));
+function mm(ms) { const m = Math.round(ms / 60000); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; }
+
+// Inicio: avance del día y avisos (lo ve cada persona al entrar)
+async function homeData(env, me) {
+  const t = now(); const start = dayStart(t);
+  const goal = Math.max(1, Number(await getSetting(env, 'goal_min', '10')) || 10);
+  const goalMs = goal * 60000;
+  const waiting = (await env.DB.prepare('SELECT id, username, name, waiting_since, last_text FROM contacts WHERE waiting_since IS NOT NULL ORDER BY waiting_since LIMIT 50').all()).results || [];
+  const answered = (await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE last_in_at >= ? AND waiting_since IS NULL').bind(start).first()).n;
+  const cases = (await env.DB.prepare("SELECT k.id, k.created_at, c.username, c.name, (SELECT MAX(e.ts) FROM case_events e WHERE e.case_id = k.id AND e.user_id IS NOT NULL) AS last_user FROM cases k JOIN contacts c ON c.id = k.contact_id WHERE k.status = 'abierto'").all()).results || [];
+  const resolvedToday = (await env.DB.prepare("SELECT COUNT(*) AS n FROM cases WHERE status = 'resuelto' AND closed_at >= ?").bind(start).first()).n;
+  const picks = (await env.DB.prepare('SELECT id, name, when_ts, status FROM pickups WHERE when_ts >= ? AND when_ts < ?').bind(start, start + 86400e3).all()).results || [];
+  const unpaid = (await env.DB.prepare("SELECT o.id, o.total, o.updated_at, o.created_at, c.username, c.name, c.last_out_at, c.id AS cid FROM orders o JOIN contacts c ON c.id = o.contact_id WHERE o.status = 'no_pagado'").all()).results || [];
+  const paid = (await env.DB.prepare("SELECT o.id, c.username, f.nombre, f.rut, f.telefono, f.direccion FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status = 'pagado' AND o.shipped_at IS NULL").all()).results || [];
+  const review = (await env.DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE status = 'por_revisar'").first()).n;
+  const mine = await env.DB.prepare("SELECT COUNT(*) AS n, AVG(response_secs) AS avg FROM messages WHERE sent_by = ? AND direction = 'out' AND ts >= ?").bind(me.id, start).first();
+  const act = await env.DB.prepare("SELECT COUNT(*) AS n FROM activity WHERE user_id = ? AND kind = 'active' AND minute >= ?").bind(me.id, Math.floor(start / 60000)).first();
+
+  const casesDone = cases.filter((k) => k.last_user && k.last_user >= start).length + resolvedToday;
+  const unpaidDone = unpaid.filter((o) => o.last_out_at && o.last_out_at >= start).length;
+  const paidDone = paid.filter((o) => o.nombre && o.rut && o.telefono && o.direccion).length;
+  const tasks = [
+    { key: 'mensajes', label: 'Responder mensajes', hint: waiting.length ? waiting.length + ' esperando respuesta' : 'Todo respondido', done: answered, total: answered + waiting.length, link: 'bandeja' },
+    { key: 'pagos', label: 'Hacer seguimiento a pedidos sin pagar', hint: (unpaid.length - unpaidDone) ? (unpaid.length - unpaidDone) + ' sin escribirles hoy' : 'Al día', done: unpaidDone, total: unpaid.length, link: 'pedidos' },
+    { key: 'casos', label: 'Avanzar los problemas abiertos', hint: (cases.length + resolvedToday - casesDone) ? (cases.length + resolvedToday - casesDone) + ' sin avance hoy' : 'Al día', done: casesDone, total: cases.length + resolvedToday, link: 'problemas' },
+    { key: 'retiros', label: 'Entregar los retiros de hoy', hint: picks.filter((p) => p.status === 'agendado').length ? picks.filter((p) => p.status === 'agendado').length + ' por entregar' : 'Al día', done: picks.filter((p) => p.status === 'retirado').length, total: picks.length, link: 'retiros' },
+    { key: 'fichas', label: 'Completar datos de envío de los pagados', hint: (paid.length - paidDone) ? (paid.length - paidDone) + ' con datos incompletos' : 'Al día', done: paidDone, total: paid.length, link: 'pedidos' },
+  ];
+  const tot = tasks.reduce((a, x) => a + x.total, 0); const don = tasks.reduce((a, x) => a + x.done, 0);
+  const pct = tot ? Math.round((don / tot) * 100) : 100;
+
+  const avisos = [];
+  for (const c of waiting.filter((c) => t - c.waiting_since > goalMs).slice(0, 6)) {
+    avisos.push({ id: 'w' + c.id, level: t - c.waiting_since > 3 * goalMs ? 'rojo' : 'amarillo', text: who(c) + ' espera respuesta hace ' + mm(t - c.waiting_since), link: 'bandeja:' + c.id });
+  }
+  const avg = mine && mine.avg ? Math.round(mine.avg) : null;
+  if (avg !== null && avg * 1000 > goalMs) avisos.push({ id: 'lento', level: avg * 1000 > 3 * goalMs ? 'rojo' : 'amarillo', text: 'Vas lento hoy: tu promedio de respuesta es ' + mm(avg * 1000) + ' y la meta es ' + goal + ' min', link: 'bandeja' });
+  for (const k of cases) { const ref = k.last_user || k.created_at; if (t - ref > 24 * 3600e3) avisos.push({ id: 'k' + k.id, level: 'rojo', text: 'El problema de ' + who(k) + ' lleva ' + Math.floor((t - ref) / 86400e3) + ' día(s) sin avance', link: 'problemas:' + k.id }); }
+  for (const p of picks) { if (p.status === 'agendado' && p.when_ts - t < 60 * 60e3 && p.when_ts - t > -2 * 3600e3) avisos.push({ id: 'p' + p.id, level: p.when_ts < t ? 'rojo' : 'amarillo', text: p.when_ts < t ? p.name + ' ya debería haber retirado: marca si vino' : p.name + ' viene a retirar en ' + mm(p.when_ts - t), link: 'retiros' }); }
+  for (const o of unpaid) { const age = t - (o.updated_at || o.created_at); if (age > 20 * 3600e3 && !(o.last_out_at && o.last_out_at >= start)) avisos.push({ id: 'o' + o.id, level: age > 48 * 3600e3 ? 'rojo' : 'amarillo', text: who(o) + ' no ha pagado hace ' + mm(age) + ': escríbele hoy', link: 'bandeja:' + o.cid }); }
+  if (me.role === 'admin') { const rf = (await env.DB.prepare("SELECT COUNT(*) AS n, SUM(amount) AS s FROM refunds WHERE status = 'pendiente'").first()); if (rf && rf.n) avisos.push({ id: 'rf' + rf.n, level: 'rojo', text: rf.n + ' devolución(es) por transferir (' + fmtMoney(rf.s) + ')', link: 'devoluciones' }); }
+  if (me.role === 'admin' && review) avisos.push({ id: 'rev', level: 'amarillo', text: review + ' pago(s) esperando que los confirmes', link: 'pedidos' });
+  const order = { rojo: 0, amarillo: 1 }; avisos.sort((a, b) => order[a.level] - order[b.level]);
+  return { name: me.name, role: me.role, pct, tasks, avisos, goal, speed: { avgSecs: avg, replies: mine ? mine.n : 0, activeMin: act ? act.n : 0 }, waiting: waiting.length };
+}
+
+// ---------- métricas del panel ----------
+async function teamStats(env, fromTs, toTs) {
+  const users = (await env.DB.prepare('SELECT id, name, role FROM users WHERE active = 1').all()).results || [];
+  const out = [];
+  for (const u of users) {
+    const act = await env.DB.prepare('SELECT kind, COUNT(*) AS n FROM activity WHERE user_id = ? AND minute >= ? AND minute < ? GROUP BY kind').bind(u.id, Math.floor(fromTs / 60000), Math.floor(toTs / 60000)).all();
+    let active = 0, idle = 0;
+    for (const r of act.results || []) { if (r.kind === 'active') active = r.n; else idle = r.n; }
+    const msgs = await env.DB.prepare("SELECT COUNT(*) AS n, COUNT(DISTINCT contact_id) AS c, AVG(response_secs) AS avg FROM messages WHERE sent_by = ? AND direction = 'out' AND ts >= ? AND ts < ?").bind(u.id, fromTs, toTs).first();
+    const slow = await env.DB.prepare("SELECT m.response_secs, c.username, c.name FROM messages m JOIN contacts c ON c.id = m.contact_id WHERE m.sent_by = ? AND m.response_secs IS NOT NULL AND m.ts >= ? AND m.ts < ? ORDER BY m.response_secs DESC LIMIT 5").bind(u.id, fromTs, toTs).all();
+    const offers = await env.DB.prepare("SELECT status, COUNT(*) AS n FROM orders WHERE created_by = ? AND created_at >= ? AND created_at < ? GROUP BY status").bind(u.id, fromTs, toTs).all();
+    const tl = await env.DB.prepare('SELECT minute, kind FROM activity WHERE user_id = ? AND minute >= ? AND minute < ? ORDER BY minute').bind(u.id, Math.floor(fromTs / 60000), Math.floor(toTs / 60000)).all();
+    out.push({
+      id: u.id, name: u.name, role: u.role,
+      activeMin: active, idleMin: idle,
+      replies: msgs ? msgs.n : 0, chats: msgs ? msgs.c : 0, avgSecs: msgs && msgs.avg ? Math.round(msgs.avg) : null,
+      slow: slow.results || [], offers: offers.results || [], timeline: tl.results || [],
+    });
+  }
+  const waiting = await env.DB.prepare('SELECT COUNT(*) AS n, MIN(waiting_since) AS oldest FROM contacts WHERE waiting_since IS NOT NULL').first();
+  const appReplies = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE sent_by = 'app' AND ts >= ? AND ts < ?").bind(fromTs, toTs).first();
+  const types = await env.DB.prepare('SELECT tag, COUNT(*) AS n FROM contacts WHERE last_msg_at >= ? AND last_msg_at < ? AND tag IS NOT NULL GROUP BY tag').bind(fromTs, toTs).all();
+  return { users: out, waiting: waiting ? waiting.n : 0, oldestWaiting: waiting ? waiting.oldest : null, appReplies: appReplies ? appReplies.n : 0, types: types.results || [] };
+}
+
+// ---------- API ----------
+async function api(req, env, ctx, url) {
+  const path = url.pathname;
+  const method = req.method;
+  const body = method === 'POST' ? await req.json().catch(() => ({})) : {};
+
+  // Primer uso: crear la administradora
+  if (path === '/api/setup-status') {
+    const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+    return json({ needsSetup: !n || n.n === 0 });
+  }
+  if (path === '/api/setup' && method === 'POST') {
+    const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+    if (n && n.n > 0) return bad('El sistema ya tiene administradora');
+    if (!body.name || !body.username || !body.password || body.password.length < 8) return bad('Faltan datos o la contraseña es muy corta (mínimo 8)');
+    const salt = uid();
+    await env.DB.prepare("INSERT INTO users (id, name, username, pass_hash, salt, role, created_at) VALUES (?, ?, ?, ?, ?, 'admin', ?)")
+      .bind(uid(), body.name.trim(), body.username.trim().toLowerCase(), await hashPassword(body.password, salt), salt, now()).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/login' && method === 'POST') {
+    const u = await env.DB.prepare('SELECT * FROM users WHERE username = ? AND active = 1').bind(String(body.username || '').trim().toLowerCase()).first();
+    if (!u || (await hashPassword(String(body.password || ''), u.salt)) !== u.pass_hash) return bad('Usuario o contraseña incorrectos', 401);
+    const token = uid() + uid();
+    await env.DB.prepare('INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)').bind(token, u.id, now() + 14 * 86400e3).run();
+    return json({ ok: true }, 200, { 'set-cookie': 'mcm=' + token + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=1209600' });
+  }
+
+  const me = await currentUser(req, env);
+  if (!me) return bad('Debes iniciar sesión', 401);
+  const isAdmin = me.role === 'admin';
+
+  if (path === '/api/logout' && method === 'POST') {
+    await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(getCookie(req, 'mcm')).run();
+    return json({ ok: true }, 200, { 'set-cookie': 'mcm=; Path=/; Max-Age=0' });
+  }
+  if (path === '/api/me') return json({ id: me.id, name: me.name, role: me.role });
+
+  // Registro de actividad: el navegador avisa cada 30 s
+  if (path === '/api/heartbeat' && method === 'POST') {
+    const minute = Math.floor(now() / 60000);
+    const kind = body.active ? 'active' : 'idle';
+    await env.DB.prepare("INSERT INTO activity (user_id, minute, kind) VALUES (?, ?, ?) ON CONFLICT(user_id, minute) DO UPDATE SET kind = CASE WHEN excluded.kind = 'active' THEN 'active' ELSE activity.kind END")
+      .bind(me.id, minute, kind).run();
+    const last = Number(await getSetting(env, 'last_cron', '0'));
+    if (now() - last > 5 * 60e3) { await setSetting(env, 'last_cron', String(now())); ctx.waitUntil(cron(env).then(() => importHistory(env, 2)).catch(() => {})); }
+    const unread = isAdmin ? await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE seen = 0').first() : null;
+    const waiting = await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE waiting_since IS NOT NULL').first();
+    return json({ ok: true, alerts: unread ? unread.n : 0, waiting: waiting ? waiting.n : 0 });
+  }
+
+  if (path === '/api/home') return json(await homeData(env, me));
+
+  // Bandeja
+  if (path === '/api/contacts') {
+    const filter = url.searchParams.get('filter') || 'todos';
+    const q = '%' + (url.searchParams.get('q') || '').toLowerCase() + '%';
+    let where = '(LOWER(COALESCE(c.username, \'\')) LIKE ? OR LOWER(COALESCE(c.name, \'\')) LIKE ?)';
+    if (filter === 'sin_responder') where += ' AND c.waiting_since IS NOT NULL';
+    else if (['pregunta', 'compra', 'pago', 'problema'].includes(filter)) where += ' AND c.tag = \'' + filter + '\'';
+    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(q, q).all();
+    return json({ contacts: rows.results || [] });
+  }
+  const mContact = path.match(/^\/api\/contacts\/([^/]+)$/);
+  if (mContact && method === 'GET') {
+    const c = await env.DB.prepare('SELECT c.*, a.username AS account_username FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE c.id = ?').bind(mContact[1]).first();
+    if (!c) return bad('No existe', 404);
+    const msgs = await env.DB.prepare('SELECT m.*, u.name AS user_name FROM messages m LEFT JOIN users u ON u.id = m.sent_by WHERE m.contact_id = ? ORDER BY m.ts DESC LIMIT 100').bind(c.id).all();
+    const orders = await env.DB.prepare('SELECT * FROM orders WHERE contact_id = ? ORDER BY created_at DESC').bind(c.id).all();
+    const cs = await env.DB.prepare("SELECT * FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(c.id).first();
+    const ficha = c.username ? await env.DB.prepare('SELECT * FROM clients WHERE ukey = ?').bind(c.username.toLowerCase()).first() : null;
+    return json({ contact: c, messages: (msgs.results || []).reverse(), orders: orders.results || [], openCase: cs || null, ficha: ficha || null });
+  }
+  const mSend = path.match(/^\/api\/contacts\/([^/]+)\/send$/);
+  if (mSend && method === 'POST') {
+    const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mSend[1]).first();
+    if (!c) return bad('No existe', 404);
+    const text = String(body.text || '').trim();
+    if (!text) return bad('Mensaje vacío');
+    if (new TextEncoder().encode(text).length > 1000) return bad('El mensaje es muy largo (máximo 1000 letras). Divídelo en dos.');
+    try { await sendInstagram(env, c, { text }, me.id); } catch (e) { return bad('Instagram no aceptó el mensaje: ' + e.message); }
+    return json({ ok: true });
+  }
+  const mTag = path.match(/^\/api\/contacts\/([^/]+)\/tag$/);
+  if (mTag && method === 'POST') {
+    const tag = ['pregunta', 'compra', 'pago', 'problema', 'mayorista', ''].includes(body.tag) ? body.tag : '';
+    await env.DB.prepare('UPDATE contacts SET tag = ? WHERE id = ?').bind(tag || null, mTag[1]).run();
+    if (tag === 'problema') {
+      const open = await env.DB.prepare("SELECT id FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(mTag[1]).first();
+      if (!open) {
+        const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mTag[1]).first();
+        const id = uid();
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO cases (id, contact_id, account_id, type, summary, status, created_at) VALUES (?, ?, ?, 'otro', ?, 'abierto', ?)").bind(id, c.id, c.account_id, c.last_text || '', now()),
+          env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail, user_id) VALUES (?, ?, ?, ?, ?, ?)').bind(uid(), id, now(), 'Marcado como problema', 'Por ' + me.name, me.id),
+        ]);
+      }
+    }
+    return json({ ok: true });
+  }
+
+  // Ofrecer pedido (botones Sí / No)
+  const mOffer = path.match(/^\/api\/contacts\/([^/]+)\/offer$/);
+  if (mOffer && method === 'POST') {
+    const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mOffer[1]).first();
+    if (!c) return bad('No existe', 404);
+    const items = String(body.items || '').trim();
+    const total = Math.round(Number(String(body.total || '').replace(/[^0-9]/g, '')));
+    if (!items || !total) return bad('Falta el producto o el precio');
+    const id = uid();
+    await env.DB.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'ofrecido', ?, ?, ?)")
+      .bind(id, c.id, c.account_id, items, total, me.id, now(), now()).run();
+    try {
+      await sendInstagram(env, c, {
+        text: items + ' · ' + fmtMoney(total) + '\n¿Te gustaría hacer el pedido? 💕',
+        quick_replies: [
+          { content_type: 'text', title: 'Sí, quiero el pedido', payload: 'OFFER_YES:' + id },
+          { content_type: 'text', title: 'No, gracias', payload: 'OFFER_NO:' + id },
+        ],
+      }, me.id);
+    } catch (e) {
+      await env.DB.prepare('DELETE FROM orders WHERE id = ?').bind(id).run();
+      return bad('Instagram no aceptó el mensaje: ' + e.message);
+    }
+    return json({ ok: true });
+  }
+  // Registrar compra a mano (cuando la clienta no usó los botones)
+  const mManual = path.match(/^\/api\/contacts\/([^/]+)\/order$/);
+  if (mManual && method === 'POST') {
+    const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mManual[1]).first();
+    if (!c) return bad('No existe', 404);
+    const items = String(body.items || '').trim();
+    const total = Math.round(Number(String(body.total || '').replace(/[^0-9]/g, '')));
+    if (!items || !total) return bad('Falta el producto o el precio');
+    const status = body.paid ? 'por_revisar' : 'no_pagado';
+    await env.DB.prepare('INSERT INTO orders (id, contact_id, account_id, items, total, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(uid(), c.id, c.account_id, items, total, status, me.id, now(), now()).run();
+    await env.DB.prepare("UPDATE contacts SET tag = ? WHERE id = ?").bind(body.paid ? 'pago' : 'compra', c.id).run();
+    return json({ ok: true });
+  }
+
+  // Pedidos
+  if (path === '/api/orders') {
+    const rows = await env.DB.prepare("SELECT o.*, c.username, c.name, a.username AS account_username, u.name AS created_by_name, r.name AS reviewed_by_name, f.id AS f_id, f.nombre AS f_nombre, f.rut AS f_rut, f.telefono AS f_telefono, f.direccion AS f_direccion, f.comuna AS f_comuna, f.mail AS f_mail, f.obs AS f_obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = o.account_id LEFT JOIN users u ON u.id = o.created_by LEFT JOIN users r ON r.id = o.reviewed_by LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status IN ('no_pagado','por_revisar','pagado') ORDER BY o.updated_at DESC LIMIT 300").all();
+    return json({ orders: rows.results || [] });
+  }
+  const mOrd = path.match(/^\/api\/orders\/([^/]+)\/(confirm|reject|reviewing)$/);
+  if (mOrd && method === 'POST') {
+    if (mOrd[2] !== 'reviewing' && !isAdmin) return bad('Solo la administradora confirma pagos', 403);
+    const o = await env.DB.prepare('SELECT o.*, c.username FROM orders o JOIN contacts c ON c.id = o.contact_id WHERE o.id = ?').bind(mOrd[1]).first();
+    if (!o) return bad('No existe', 404);
+    if (mOrd[2] === 'confirm') {
+      await env.DB.prepare("UPDATE orders SET status = 'pagado', reviewed_by = ?, review_note = ?, updated_at = ? WHERE id = ?").bind(me.id, String(body.note || ''), now(), o.id).run();
+      await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(o.contact_id).run();
+      await addAlert(env, 'pagado', '¡Pago confirmado! ' + (o.username ? '@' + o.username : 'Clienta') + ' pagó ' + fmtMoney(o.total) + ' (' + (body.note || 'revisado') + ')', 'pedidos');
+    } else if (mOrd[2] === 'reject') {
+      await env.DB.prepare("UPDATE orders SET status = 'no_pagado', review_note = ?, updated_at = ? WHERE id = ?").bind('Pago no encontrado', now(), o.id).run();
+    } else {
+      await env.DB.prepare("UPDATE orders SET status = 'por_revisar', updated_at = ? WHERE id = ?").bind(now(), o.id).run();
+    }
+    return json({ ok: true });
+  }
+
+  // Problemas
+  if (path === '/api/cases') {
+    const status = url.searchParams.get('status') === 'resuelto' ? 'resuelto' : 'abierto';
+    const rows = await env.DB.prepare('SELECT k.*, c.username, c.name, a.username AS account_username FROM cases k JOIN contacts c ON c.id = k.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE k.status = ? ORDER BY k.created_at DESC LIMIT 200').bind(status).all();
+    return json({ cases: rows.results || [], types: PROBLEM_TYPES });
+  }
+  const mCase = path.match(/^\/api\/cases\/([^/]+)$/);
+  if (mCase && method === 'GET') {
+    const k = await env.DB.prepare('SELECT k.*, c.username, c.name, a.username AS account_username FROM cases k JOIN contacts c ON c.id = k.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE k.id = ?').bind(mCase[1]).first();
+    if (!k) return bad('No existe', 404);
+    const ev = await env.DB.prepare('SELECT e.*, u.name AS user_name FROM case_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.case_id = ? ORDER BY e.ts').bind(k.id).all();
+    return json({ case: k, events: ev.results || [], types: PROBLEM_TYPES });
+  }
+  const mCaseAct = path.match(/^\/api\/cases\/([^/]+)\/(event|resolve|type)$/);
+  if (mCaseAct && method === 'POST') {
+    const id = mCaseAct[1];
+    if (mCaseAct[2] === 'event') {
+      if (!body.title) return bad('Escribe el avance');
+      await env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail, user_id) VALUES (?, ?, ?, ?, ?, ?)').bind(uid(), id, now(), String(body.title).slice(0, 200), String(body.detail || '').slice(0, 500), me.id).run();
+    } else if (mCaseAct[2] === 'resolve') {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE cases SET status = 'resuelto', closed_at = ? WHERE id = ?").bind(now(), id),
+        env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail, user_id) VALUES (?, ?, ?, ?, ?, ?)').bind(uid(), id, now(), 'Resuelto', String(body.detail || ''), me.id),
+      ]);
+      const k = await env.DB.prepare('SELECT contact_id FROM cases WHERE id = ?').bind(id).first();
+      if (k) await env.DB.prepare("UPDATE contacts SET tag = NULL WHERE id = ? AND tag = 'problema'").bind(k.contact_id).run();
+    } else if (mCaseAct[2] === 'type' && PROBLEM_TYPES[body.type]) {
+      await env.DB.prepare('UPDATE cases SET type = ? WHERE id = ?').bind(body.type, id).run();
+    }
+    return json({ ok: true });
+  }
+
+  // Retiros
+  if (path === '/api/pickups' && method === 'GET') {
+    const rows = await env.DB.prepare("SELECT p.*, u.name AS created_by_name FROM pickups p LEFT JOIN users u ON u.id = p.created_by WHERE p.status IN ('agendado','no_vino') OR p.when_ts > ? ORDER BY p.when_ts").bind(now() - 3 * 86400e3).all();
+    return json({ pickups: rows.results || [] });
+  }
+  if (path === '/api/pickups' && method === 'POST') {
+    const when = Number(body.when_ts);
+    if (!body.name || !when) return bad('Falta el nombre o la fecha y hora');
+    await env.DB.prepare("INSERT INTO pickups (id, contact_id, name, items, when_ts, paid, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, 'agendado', ?, ?)")
+      .bind(uid(), body.contact_id || null, String(body.name).slice(0, 100), String(body.items || '').slice(0, 200), when, body.paid ? 1 : 0, me.id, now()).run();
+    return json({ ok: true });
+  }
+  const mPick = path.match(/^\/api\/pickups\/([^/]+)\/(done|reschedule)$/);
+  if (mPick && method === 'POST') {
+    if (mPick[2] === 'done') await env.DB.prepare("UPDATE pickups SET status = 'retirado' WHERE id = ?").bind(mPick[1]).run();
+    else {
+      const when = Number(body.when_ts);
+      if (!when) return bad('Falta la nueva fecha y hora');
+      await env.DB.prepare("UPDATE pickups SET when_ts = ?, status = 'agendado', morning_alert = 0, soon_alert = 0 WHERE id = ?").bind(when, mPick[1]).run();
+    }
+    return json({ ok: true });
+  }
+
+  // Clientas (libreto con datos de envío)
+  if (path === '/api/clients' && method === 'GET') {
+    const rows = await env.DB.prepare('SELECT * FROM clients ORDER BY ukey').all();
+    return json({ clients: rows.results || [] });
+  }
+  if (path === '/api/clients' && method === 'POST') {
+    const c = cleanClient(body);
+    if (!c.usuario && !c.nombre) return bad('Falta el usuario o el nombre');
+    const key = (c.usuario || c.nombre).toLowerCase().replace(/^@/, '').trim();
+    const old = body.id ? await env.DB.prepare('SELECT id FROM clients WHERE id = ?').bind(body.id).first() : await env.DB.prepare('SELECT id FROM clients WHERE ukey = ?').bind(key).first();
+    try {
+      if (old) await env.DB.prepare('UPDATE clients SET usuario=?, ukey=?, red=?, nombre=?, rut=?, telefono=?, direccion=?, comuna=?, mail=?, obs=?, updated_at=?, updated_by=? WHERE id=?')
+        .bind(c.usuario, key, c.red, c.nombre, c.rut, c.telefono, c.direccion, c.comuna, c.mail, c.obs, now(), me.id, old.id).run();
+      else await env.DB.prepare('INSERT INTO clients (id, usuario, ukey, red, nombre, rut, telefono, direccion, comuna, mail, obs, origen, updated_at, updated_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(uid(), c.usuario, key, c.red, c.nombre, c.rut, c.telefono, c.direccion, c.comuna, c.mail, c.obs, c.origen || 'Agregada en el sistema', now(), me.id).run();
+    } catch (e) { return bad('Ya existe otra ficha con ese usuario'); }
+    return json({ ok: true });
+  }
+  const mCli = path.match(/^\/api\/clients\/([^/]+)\/delete$/);
+  if (mCli && method === 'POST') {
+    if (!isAdmin) return bad('Solo la administradora puede borrar fichas', 403);
+    await env.DB.prepare('DELETE FROM clients WHERE id = ?').bind(mCli[1]).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/clients/import' && method === 'POST') {
+    if (!isAdmin) return bad('Solo la administradora importa la planilla', 403);
+    const rows = Array.isArray(body.rows) ? body.rows.slice(0, 5000) : [];
+    let added = 0, updated = 0;
+    const existing = new Map(((await env.DB.prepare('SELECT id, ukey FROM clients').all()).results || []).map((r) => [r.ukey, r.id]));
+    const stmts = [];
+    for (const r of rows) {
+      const c = cleanClient(r);
+      const key = (c.usuario || c.nombre || '').toLowerCase().replace(/^@/, '').trim();
+      if (!key || key === 'usuario') continue;
+      if (existing.has(key)) {
+        stmts.push(env.DB.prepare('UPDATE clients SET usuario=?, red=?, nombre=?, rut=?, telefono=?, direccion=?, comuna=?, mail=?, obs=?, origen=?, updated_at=? WHERE id=?')
+          .bind(c.usuario, c.red, c.nombre, c.rut, c.telefono, c.direccion, c.comuna, c.mail, c.obs, c.origen, now(), existing.get(key)));
+        updated++;
+      } else {
+        const id = uid(); existing.set(key, id);
+        stmts.push(env.DB.prepare('INSERT INTO clients (id, usuario, ukey, red, nombre, rut, telefono, direccion, comuna, mail, obs, origen, updated_at, updated_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .bind(id, c.usuario, key, c.red, c.nombre, c.rut, c.telefono, c.direccion, c.comuna, c.mail, c.obs, c.origen || 'Planilla FICHAS CLIENTES', now(), me.id));
+        added++;
+      }
+    }
+    for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+    return json({ ok: true, added, updated });
+  }
+  const mBol = path.match(/^\/api\/orders\/([^/]+)\/(boleta|folio|courier)$/);
+  if (mBol && method === 'POST') {
+    if (mBol[2] === 'boleta') {
+      if (!isAdmin) return bad('Solo la administradora decide si se hace boleta', 403);
+      const v = body.decision === 'si' ? 'si' : body.decision === 'no' ? 'no' : null;
+      await env.DB.prepare('UPDATE orders SET boleta = ?, boleta_folio = CASE WHEN ? = \'si\' THEN boleta_folio ELSE NULL END WHERE id = ?').bind(v, v, mBol[1]).run();
+    } else if (mBol[2] === 'folio') {
+      await env.DB.prepare("UPDATE orders SET boleta_folio = ? WHERE id = ? AND boleta = 'si'").bind(String(body.folio || '').trim().slice(0, 30) || null, mBol[1]).run();
+    } else {
+      const c = ['Starken', 'Chilexpress', 'Blue Express', 'Correos de Chile'].includes(body.courier) ? body.courier : null;
+      await env.DB.prepare('UPDATE orders SET courier = ? WHERE id = ?').bind(c, mBol[1]).run();
+    }
+    return json({ ok: true });
+  }
+  const mShip = path.match(/^\/api\/orders\/([^/]+)\/shipped$/);
+  if (mShip && method === 'POST') {
+    await env.DB.prepare('UPDATE orders SET shipped_at = ?, shipped_by = ? WHERE id = ?').bind(body.undo ? null : now(), body.undo ? null : me.id, mShip[1]).run();
+    return json({ ok: true });
+  }
+
+  // Devoluciones
+  if (path === '/api/refunds' && method === 'GET') {
+    const rows = await env.DB.prepare("SELECT r.*, c.username, u.name AS created_by_name FROM refunds r LEFT JOIN contacts c ON c.id = r.contact_id LEFT JOIN users u ON u.id = r.created_by ORDER BY CASE r.status WHEN 'pendiente' THEN 0 ELSE 1 END, r.created_at DESC LIMIT 200").all();
+    return json({ refunds: rows.results || [] });
+  }
+  if (path === '/api/refunds' && method === 'POST') {
+    const amount = Math.round(Number(String(body.amount || '').replace(/[^0-9]/g, '')));
+    if (!amount) return bad('Falta el monto a devolver');
+    let o = null; if (body.order_id) o = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(body.order_id).first();
+    const c = body.contact_id ? await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(body.contact_id).first() : null;
+    const name = String(body.name || (c && (c.username ? '@' + c.username : c.name)) || 'Clienta').slice(0, 100);
+    const id = uid();
+    await env.DB.prepare("INSERT INTO refunds (id, contact_id, order_id, case_id, name, amount, reason, status, boleta_folio, courier, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pendiente', ?, ?, ?, ?)")
+      .bind(id, c ? c.id : (o ? o.contact_id : null), o ? o.id : null, body.case_id || null, name, amount, String(body.reason || '').slice(0, 300), o && o.boleta === 'si' ? o.boleta_folio : null, o ? o.courier : null, me.id, now()).run();
+    if (body.case_id) await env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail, user_id) VALUES (?, ?, ?, ?, ?, ?)').bind(uid(), body.case_id, now(), 'Se pidió devolución de ' + fmtMoney(amount), String(body.reason || ''), me.id).run();
+    await addAlert(env, 'devolucion', 'Devolución pendiente: ' + name + ' · ' + fmtMoney(amount) + (o && o.boleta === 'si' ? ' · tiene boleta' + (o.boleta_folio ? ' N° ' + o.boleta_folio : '') + ': anularla en Lioren' : ''), 'devoluciones');
+    return json({ ok: true });
+  }
+  const mRef = path.match(/^\/api\/refunds\/([^/]+)\/(boleta|preingreso|pagada)$/);
+  if (mRef && method === 'POST') {
+    if (!isAdmin) return bad('Solo la administradora maneja devoluciones', 403);
+    const col = { boleta: 'boleta_anulada', preingreso: 'preingreso_anulado' }[mRef[2]];
+    if (col) await env.DB.prepare('UPDATE refunds SET ' + col + ' = ? WHERE id = ?').bind(body.undo ? 0 : 1, mRef[1]).run();
+    else {
+      await env.DB.prepare("UPDATE refunds SET status = ?, done_at = ? WHERE id = ?").bind(body.undo ? 'pendiente' : 'pagada', body.undo ? null : now(), mRef[1]).run();
+      const r = await env.DB.prepare('SELECT * FROM refunds WHERE id = ?').bind(mRef[1]).first();
+      if (r && r.case_id && !body.undo) await env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail, user_id) VALUES (?, ?, ?, ?, ?, ?)').bind(uid(), r.case_id, now(), 'Devolución transferida: ' + fmtMoney(r.amount), '', me.id).run();
+    }
+    return json({ ok: true });
+  }
+
+  // ---- solo administradora ----
+  if (!isAdmin) return bad('Esta parte es solo para la administradora', 403);
+
+  if (path === '/api/import-history' && method === 'POST') {
+    const r = await importHistory(env, Math.min(72, Math.max(1, Number(body.hours) || 48)));
+    return json({ ok: true, ...r });
+  }
+  if (path === '/api/alerts') {
+    const rows = await env.DB.prepare('SELECT * FROM alerts ORDER BY ts DESC LIMIT 100').all();
+    return json({ alerts: rows.results || [] });
+  }
+  if (path === '/api/alerts/seen' && method === 'POST') {
+    await env.DB.prepare('UPDATE alerts SET seen = 1 WHERE seen = 0').run();
+    return json({ ok: true });
+  }
+  if (path === '/api/team') {
+    const range = url.searchParams.get('range') || 'hoy';
+    const t = now();
+    const p = chileParts(t);
+    const startToday = t - (p.hour * 3600e3 + p.minute * 60e3) - (t % 60000);
+    const from = range === 'semana' ? startToday - 6 * 86400e3 : range === 'mes' ? startToday - 29 * 86400e3 : startToday;
+    return json({ from, to: t, ...(await teamStats(env, from, t + 60000)) });
+  }
+  if (path === '/api/users' && method === 'GET') {
+    const rows = await env.DB.prepare('SELECT id, name, username, role, active FROM users ORDER BY created_at').all();
+    return json({ users: rows.results || [] });
+  }
+  if (path === '/api/users' && method === 'POST') {
+    if (!body.name || !body.username || !body.password || body.password.length < 8) return bad('Faltan datos o la contraseña es muy corta (mínimo 8)');
+    const salt = uid();
+    try {
+      await env.DB.prepare('INSERT INTO users (id, name, username, pass_hash, salt, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(uid(), body.name.trim(), body.username.trim().toLowerCase(), await hashPassword(body.password, salt), salt, body.role === 'admin' ? 'admin' : 'agent', now()).run();
+    } catch (e) { return bad('Ese nombre de usuario ya existe'); }
+    return json({ ok: true });
+  }
+  const mUser = path.match(/^\/api\/users\/([^/]+)\/(toggle|password)$/);
+  if (mUser && method === 'POST') {
+    if (mUser[1] === me.id && mUser[2] === 'toggle') return bad('No puedes desactivarte a ti misma');
+    if (mUser[2] === 'toggle') {
+      await env.DB.prepare('UPDATE users SET active = 1 - active WHERE id = ?').bind(mUser[1]).run();
+      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(mUser[1]).run();
+    } else {
+      if (!body.password || body.password.length < 8) return bad('La contraseña debe tener al menos 8 letras');
+      const salt = uid();
+      await env.DB.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').bind(await hashPassword(body.password, salt), salt, mUser[1]).run();
+      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(mUser[1]).run();
+    }
+    return json({ ok: true });
+  }
+  if (path === '/api/accounts') {
+    const rows = await env.DB.prepare('SELECT id, username, token_expires, created_at FROM accounts').all();
+    return json({ accounts: rows.results || [], appIdSet: !!CONFIG(env), secretSet: !!SECRET(env), aiSet: !!env.AI, redirect: url.origin + '/oauth/callback', webhook: url.origin + '/webhook', verify: await verifyToken(env), dbSet: !!env.DB });
+  }
+  if (path === '/api/settings' && method === 'GET') {
+    return json({ transfer_text: await getSetting(env, 'transfer_text', DEFAULT_TRANSFER), goal_min: await getSetting(env, 'goal_min', '10') });
+  }
+  if (path === '/api/settings' && method === 'POST') {
+    if (body.transfer_text !== undefined) await setSetting(env, 'transfer_text', String(body.transfer_text || '').slice(0, 800));
+    if (body.goal_min !== undefined) await setSetting(env, 'goal_min', String(Math.min(240, Math.max(1, Math.round(Number(body.goal_min) || 10)))));
+    return json({ ok: true });
+  }
+
+  return bad('No encontrado', 404);
+}
+
+// ---------- conexión de Instagram (OAuth) ----------
+async function oauthStart(req, env, url) {
+  const me = await currentUser(req, env);
+  if (!me || me.role !== 'admin') return Response.redirect(url.origin + '/', 302);
+  if (!SECRET(env)) return new Response('Falta la clave secreta de la app en Cloudflare', { status: 500 });
+  const state = uid();
+  await setSetting(env, 'oauth_state', state + '|' + (now() + 600e3));
+  const auth = 'https://www.facebook.com/v26.0/dialog/oauth?client_id=' + encodeURIComponent(IGID(env))
+    + '&config_id=' + encodeURIComponent(CONFIG(env))
+    + '&redirect_uri=' + encodeURIComponent(url.origin + '/oauth/callback')
+    + '&response_type=code&override_default_response_type=true&state=' + state;
+  return Response.redirect(auth, 302);
+}
+
+async function oauthCallback(req, env, url) {
+  const me = await currentUser(req, env);
+  if (!me || me.role !== 'admin') return Response.redirect(url.origin + '/', 302);
+  const [state, exp] = (await getSetting(env, 'oauth_state', '|')).split('|');
+  if (!url.searchParams.get('state') || url.searchParams.get('state') !== state || now() > Number(exp)) return Response.redirect(url.origin + '/#ajustes?error=estado', 302);
+  const code = url.searchParams.get('code');
+  if (!code) return Response.redirect(url.origin + '/#ajustes?error=cancelado', 302);
+  try {
+    const r1 = await fetch(GRAPH + '/oauth/access_token?client_id=' + encodeURIComponent(IGID(env)) + '&client_secret=' + encodeURIComponent(SECRET(env))
+      + '&redirect_uri=' + encodeURIComponent(url.origin + '/oauth/callback') + '&code=' + encodeURIComponent(code));
+    const d1 = await r1.json();
+    if (!d1.access_token) throw new Error((d1.error && d1.error.message) || 'Meta no entregó el permiso');
+    const list = await igFetch('/me/assigned_instagram_accounts?fields=id,username', d1.access_token);
+    const accs = list.data || [];
+    if (!accs.length) throw new Error('No se eligió ninguna cuenta de Instagram');
+    const names = [];
+    for (const a of accs) {
+      await env.DB.prepare('INSERT INTO accounts (id, username, token, token_expires, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET username = excluded.username, token = excluded.token, token_expires = excluded.token_expires')
+        .bind(String(a.id), a.username || null, d1.access_token, d1.expires_in ? now() + d1.expires_in * 1000 : null, now()).run();
+      try { await igFetch('/' + a.id + '/subscribed_apps?subscribed_fields=messages', d1.access_token, { method: 'POST' }); names.push(a.username || a.id); }
+      catch (e) { names.push((a.username || a.id) + ' (sin avisos: ' + String(e.message).slice(0, 60) + ')'); }
+    }
+    try { await importHistory(env, 48); } catch (e) { /* se puede reintentar desde Ajustes */ }
+    return Response.redirect(url.origin + '/#ajustes?ok=' + encodeURIComponent(names.join(', ')), 302);
+  } catch (e) {
+    return Response.redirect(url.origin + '/#ajustes?error=' + encodeURIComponent(String(e.message || e).slice(0, 160)), 302);
+  }
+}
+
+// ---------- entrada ----------
+export default {
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url);
+    try {
+      await ensureSchema(env);
+      if (url.pathname === '/webhook') {
+        if (req.method === 'GET') {
+          const vt = await verifyToken(env);
+          if (url.searchParams.get('hub.mode') === 'subscribe' && vt && url.searchParams.get('hub.verify_token') === vt) {
+            return new Response(url.searchParams.get('hub.challenge') || '', { status: 200 });
+          }
+          return new Response('no autorizado', { status: 403 });
+        }
+        if (req.method === 'POST') return handleWebhook(req, env, ctx);
+      }
+      if (url.pathname === '/cron') {
+        const vt = await verifyToken(env);
+        if (!vt || url.searchParams.get('key') !== vt) return new Response('no autorizado', { status: 403 });
+        await cron(env); return new Response('ok');
+      }
+      if (url.pathname === '/oauth/start') return oauthStart(req, env, url);
+      if (url.pathname === '/oauth/callback') return oauthCallback(req, env, url);
+      if (url.pathname === '/privacidad') return new Response(PRIVACY_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      if (url.pathname.startsWith('/api/')) return await api(req, env, ctx, url);
+      return new Response(CLIENT_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' } });
+    } catch (e) {
+      console.log('error', e && e.stack);
+      return bad('Error interno: ' + (e && e.message), 500);
+    }
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(cron(env));
+  },
+};
+
+const PRIVACY_HTML = '<!doctype html><meta charset="utf-8"><title>Privacidad · Fashion Store by Mar</title><body style="font-family:system-ui;max-width:680px;margin:40px auto;line-height:1.6;padding:0 16px"><h1>Política de privacidad</h1><p>MAR CLIENT MANAGER es la herramienta interna de Fashion Store by Mar para responder los mensajes que las clientas envían a nuestras cuentas de Instagram. Solo guardamos el nombre de usuario, el nombre público y los mensajes de la conversación, para atender pedidos, pagos, retiros y reclamos. No vendemos ni compartimos estos datos. Para pedir que borremos tus datos, escríbenos por mensaje directo a la cuenta de la tienda.</p></body>';
+
+// CLIENT_HTML se agrega al construir (build.py)

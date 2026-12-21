@@ -1,0 +1,6 @@
+dist/
+deploy/
+node_modules/
+*.zip
+.env
+.dev.vars
