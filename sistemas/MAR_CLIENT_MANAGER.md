@@ -59,3 +59,15 @@ Bandeja de mensajes y ventas de Fashion Store by Mar.
 4. **@fashionstorevr**: compartir su página de Facebook y su Instagram con el portafolio «FashionStore USA by Mar». La otra opción es agregar como «Evaluador», con rol de Facebook y no de Instagram, al perfil de Facebook que administra la página. Luego «Conectar cuenta de Instagram» y marcar las dos. La invitación pendiente de «Evaluador de Instagram» se puede borrar.
 5. **WhatsApp**: agregar el producto WhatsApp a la app, conectar el número con coexistencia (sigue funcionando la app WhatsApp Business) y suscribir el webhook a `messages` y `smb_message_echoes`.
 6. Crear el usuario de Pato (Ajustes → Agregar persona, rol Equipo) e importar FICHAS CLIENTES (Clientas → Importar).
+
+## Diagnóstico del 21/12/2026 (botón «Diagnóstico» en Ajustes)
+- La versión de esta rama ya está publicada en producción (subida directa a Cloudflare Pages, rama `main` del proyecto).
+- El token guardado es de **usuario del sistema** (no vence) con `instagram_basic`, `instagram_manage_messages`, `instagram_manage_comments`, `instagram_content_publish`.
+- `/{ig-id}/conversations?platform=instagram` responde **200 con lista vacía** y `/me/accounts` responde **vacío**: la conexión **no incluye la fanpage**.
+- Meta guarda los chats de Instagram amarrados a la fanpage, así que sin ella no se pueden traer chats y es probable que tampoco lleguen avisos nuevos.
+- «Permitir el acceso a los mensajes» en Instagram ya estaba activo.
+- Arreglo pendiente (en developers.facebook.com → MAR CLIENT MANAGER → Casos de uso → Instagram → configuración 1671501650490370 → «Editar permisos»):
+  1. Activos comerciales: agregar **Página**.
+  2. Permisos: agregar `pages_show_list`, `pages_manage_metadata`, `pages_read_engagement`.
+  3. Guardar y en el sistema «Conectar cuenta de Instagram», marcando la fanpage y @fashionistbymar.
+  4. Probar «Traer chats de hoy y ayer» (pide primero por la fanpage) y «Revisar avisos de mensajes nuevos».
