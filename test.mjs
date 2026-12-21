@@ -136,3 +136,17 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const dw = (await call('/api/contacts/wa%3A56912345678')).d; ok(dw.messages.length === 3 && dw.messages.at(-1).direction === 'out' && !dw.contact.waiting_since, 'respuesta hecha en la app de WhatsApp se ve y quita la espera');
   globalThis.fetch = prevFetch;
 }
+// ---- si la cuenta no muestra chats, se piden por la página de Facebook ----
+{
+  const T = Date.now(); const prev = globalThis.fetch; const urls = [];
+  db.prepare("DELETE FROM accounts WHERE id = '17842'").run();
+  globalThis.fetch = async (url, o = {}) => { const u = String(url); urls.push(u); const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s });
+    if (u.includes('/17841/conversations')) return J({ data: [] });
+    if (u.includes('/me/accounts')) return J({ data: [{ id: 'PG1', name: 'Fashion Store', access_token: 'ptok', instagram_business_account: { id: '17841' } }] });
+    if (u.includes('/PG1/conversations')) return J({ data: [{ id: 'cv9', updated_time: new Date(T - 60000).toISOString(), participants: { data: [{ id: '17841', username: 'fashionstorevr' }, { id: '777', username: 'por.pagina' }] } }] });
+    if (u.includes('/cv9/messages')) return J({ data: [{ id: 'mZ', created_time: new Date(T - 60000).toISOString(), from: { id: '777' }, message: 'hola' }] });
+    return prev(url, o); };
+  const r = (await call('/api/import-history', { hours: 48 })).d;
+  ok(r.convs === 1 && r.seen[0].listed === 1 && /página Fashion Store: 1 chats/.test(r.seen[0].via.join(' ')), 'si la cuenta no muestra chats, los trae por la página: ' + JSON.stringify(r.seen));
+  globalThis.fetch = prev;
+}

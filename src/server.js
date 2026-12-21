@@ -471,7 +471,7 @@ async function igPage(path, token, limit, budget) {
   }
 }
 
-async function importConversation(env, acc, cv, since, budget) {
+async function importConversation(env, acc, cv, since, budget, token) {
   const other = ((cv.participants && cv.participants.data) || []).find((x) => String(x.id) !== String(acc.id) && x.username !== acc.username);
   if (!other) return { skip: 'sin_clienta' };
   const cid = String(other.id);
@@ -485,7 +485,7 @@ async function importConversation(env, acc, cv, since, budget) {
   let limit = 20, pages = 0;
   while (next && pages < 5) {
     pages++;
-    const r = await igPage(next, acc.token, limit, budget); limit = r.limit;
+    const r = await igPage(next, token || acc.token, limit, budget); limit = r.limit;
     let old = false;
     for (const m of r.d.data || []) { if (Date.parse(m.created_time) < since) { old = true; break; } list.push(m); }
     next = !old && r.d.paging && r.d.paging.next ? r.d.paging.next : null;
@@ -540,40 +540,77 @@ async function importConversation(env, acc, cv, since, budget) {
   return { n: inserts.length - 1 };
 }
 
+// Página de Facebook enlazada a la cuenta de Instagram (con su propio permiso)
+async function linkedPage(acc, budget) {
+  if (budget.left <= 0) throw new Error(BUDGET_MSG);
+  budget.left--;
+  const pages = await igFetch('/me/accounts?fields=id,name,access_token,instagram_business_account{id}&limit=50', acc.token);
+  return (pages.data || []).find((p) => p.instagram_business_account && String(p.instagram_business_account.id) === String(acc.id)) || null;
+}
+
 async function importHistory(env, hours, opts = {}) {
   const since = now() - hours * 3600e3;
   const accs = (await env.DB.prepare("SELECT * FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all()).results || [];
   // Tope de consultas a Meta por vuelta (Cloudflare limita las consultas de cada pedido)
   const budget = { left: opts.maxCalls || 40, halved: 0 };
-  let convs = 0, msgs = 0, upToDate = 0, incomplete = false; const errors = [];
+  let convs = 0, msgs = 0, upToDate = 0, incomplete = false; const errors = []; const seen = [];
+  const FIELDS = '/conversations?platform=instagram&fields=id,updated_time,participants';
+  outer:
   for (const acc of accs) {
     const who = '@' + (acc.username || acc.id);
-    let next = '/' + acc.id + '/conversations?platform=instagram&fields=id,updated_time,participants';
-    let limit = 20, pages = 0;
-    try {
-      while (next && pages < 10) {
-        pages++;
-        const r = await igPage(next, acc.token, limit, budget); limit = r.limit;
-        let stop = false;
-        for (const cv of r.d.data || []) {
-          if (Date.parse(cv.updated_time) < since) { stop = true; break; }
-          try {
-            const res = await importConversation(env, acc, cv, since, budget);
-            if (res.skip === 'al_dia') upToDate++;
-            else if (!res.skip) { convs++; msgs += res.n; }
-          } catch (e) {
-            if (e.message === BUDGET_MSG) throw e;
-            errors.push(who + ' · chat ' + (cv.participants && cv.participants.data ? cv.participants.data.map((p) => p.username).filter(Boolean).join('/') : cv.id) + ': ' + shortErr(e));
-          }
+    // Primero se pide con la cuenta de Instagram; si Meta no muestra chats, se pide por la página de Facebook
+    const tries = [{ via: 'cuenta de Instagram', path: '/' + acc.id + FIELDS, token: acc.token }];
+    const info = { account: who, listed: 0, recent: 0, newest: null, via: [] };
+    seen.push(info);
+    for (let t = 0; t < 2; t++) {
+      const src = tries[t];
+      if (!src) {
+        try {
+          const pg = await linkedPage(acc, budget);
+          if (!pg) { info.via.push('página de Facebook: no aparece entre las páginas del permiso'); break; }
+          if (pg.id !== acc.page_id) await env.DB.prepare('UPDATE accounts SET page_id = ? WHERE id = ?').bind(pg.id, acc.id).run();
+          tries.push({ via: 'página ' + (pg.name || pg.id), path: '/' + pg.id + FIELDS, token: pg.access_token || acc.token });
+          t--; continue;
+        } catch (e) {
+          if (e.message === BUDGET_MSG) { incomplete = true; break outer; }
+          info.via.push('página de Facebook: ' + shortErr(e)); break;
         }
-        next = !stop && r.d.paging && r.d.paging.next ? r.d.paging.next : null;
       }
-    } catch (e) {
-      if (e.message === BUDGET_MSG) { incomplete = true; break; }
-      errors.push(who + ' · lista de chats: ' + shortErr(e));
+      let next = src.path, limit = 20, pages = 0, listed = 0;
+      try {
+        while (next && pages < 10) {
+          pages++;
+          const r = await igPage(next, src.token, limit, budget); limit = r.limit;
+          let stop = false;
+          for (const cv of r.d.data || []) {
+            listed++;
+            const ut = Date.parse(cv.updated_time);
+            if (!info.newest || ut > info.newest) info.newest = ut;
+            if (ut < since) { stop = true; break; }
+            info.recent++;
+            try {
+              const res = await importConversation(env, acc, cv, since, budget, src.token);
+              if (res.skip === 'al_dia') upToDate++;
+              else if (!res.skip) { convs++; msgs += res.n; }
+            } catch (e) {
+              if (e.message === BUDGET_MSG) throw e;
+              errors.push(who + ' · chat ' + (cv.participants && cv.participants.data ? cv.participants.data.map((p) => p.username).filter(Boolean).join('/') : cv.id) + ': ' + shortErr(e));
+            }
+          }
+          next = !stop && r.d.paging && r.d.paging.next ? r.d.paging.next : null;
+        }
+        info.via.push(src.via + ': ' + listed + ' chats');
+      } catch (e) {
+        if (e.message === BUDGET_MSG) { info.via.push(src.via + ': ' + listed + ' chats (faltan)'); incomplete = true; break outer; }
+        info.via.push(src.via + ': ' + shortErr(e));
+        if (t === 0) continue; // se prueba por la página
+        errors.push(who + ' · lista de chats: ' + shortErr(e));
+      }
+      info.listed += listed;
+      if (listed > 0) break; // con esta forma Meta sí mostró chats
     }
   }
-  return { convs, msgs, upToDate, incomplete, halved: budget.halved, accounts: accs.length, errors };
+  return { convs, msgs, upToDate, incomplete, halved: budget.halved, accounts: accs.length, errors, seen };
 }
 
 // ---------- tareas programadas (cada 15 minutos) ----------

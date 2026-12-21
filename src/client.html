@@ -654,7 +654,8 @@ async function viewSettings() {
     try {
       const r = await api('/api/import-history', { hours: 48 });
       const extra = (r.upToDate ? `<p>${r.upToDate} conversaciones ya estaban al día.</p>` : '') + (r.incomplete ? '<p><b>Quedan más chats por traer:</b> presiona el botón otra vez.</p>' : '') + (r.halved ? `<p class="small mute">Meta pidió traer menos datos por vez ${r.halved} veces; se pidió de a menos y se siguió.</p>` : '');
-      modal(`<h2>Traer chats de hoy y ayer</h2><p><b>${r.convs}</b> conversaciones y <b>${r.msgs}</b> mensajes nuevos traídos de ${r.accounts} cuenta(s).</p>${extra}
+      const det = (r.seen || []).map((x) => `<li><b>${esc(x.account)}</b>: Meta mostró ${x.listed} chats${x.newest ? ' (el más reciente: ' + esc(dt(x.newest)) + ')' : ''}, ${x.recent} de hoy o ayer.<br><span class="mute">${esc(x.via.join(' · '))}</span></li>`).join('');
+      modal(`<h2>Traer chats de hoy y ayer</h2><p><b>${r.convs}</b> conversaciones y <b>${r.msgs}</b> mensajes nuevos traídos de ${r.accounts} cuenta(s).</p>${extra}${det ? `<p class="small"><b>Lo que respondió Meta:</b></p><ul class="small">${det}</ul>` : ''}
         ${r.errors.length ? `<p style="color:var(--red)"><b>Errores:</b></p><ul class="small">${r.errors.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="small" style="color:var(--green)">Sin errores.</p>'}<div class="row"><span class="grow"></span><button id="mx">Listo</button></div>`, (w) => { w.querySelector('#mx').onclick = () => w.remove(); });
     } catch (e) { toast(e.message); }
     viewSettings();
