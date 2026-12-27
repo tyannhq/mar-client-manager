@@ -128,8 +128,6 @@ const MIGRATIONS = [
   'ALTER TABLE mp_payments ADD COLUMN ref TEXT',
   'ALTER TABLE mp_payments ADD COLUMN total_due INTEGER',
   'ALTER TABLE contacts ADD COLUMN transfer_sent_at INTEGER',
-  // Limpia mensajes repetidos: la copia de Instagram de un mensaje que ya se había enviado desde el sistema
-  "DELETE FROM messages WHERE direction = 'out' AND sent_by = 'app' AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.contact_id = messages.contact_id AND m2.direction = 'out' AND m2.sent_by <> 'app' AND m2.text = messages.text AND ABS(m2.ts - messages.ts) < 180000)",
 ];
 // Las clientas de WhatsApp llevan id «wa:<número>» y platform = 'whatsapp'
 const isWa = (c) => !!c && (c.platform === 'whatsapp' || String(c.id || '').startsWith('wa:'));
@@ -139,6 +137,12 @@ async function ensureSchema(env) {
   if (globalThis.__schemaOk) return;
   await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
   for (const m of MIGRATIONS) { try { await env.DB.prepare(m).run(); } catch (e) { /* ya aplicada */ } }
+  for (const ix of ['CREATE INDEX IF NOT EXISTS idx_contacts_ulower ON contacts (LOWER(username))', 'CREATE INDEX IF NOT EXISTS idx_contacts_lastmsg ON contacts (last_msg_at)', 'CREATE INDEX IF NOT EXISTS idx_contacts_waiting ON contacts (waiting_since)', 'CREATE INDEX IF NOT EXISTS idx_contacts_lastin ON contacts (last_in_at)', 'CREATE INDEX IF NOT EXISTS idx_msg_sentby ON messages (sent_by, ts)', 'CREATE INDEX IF NOT EXISTS idx_orders_contact ON orders (contact_id)', 'CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status)', 'CREATE INDEX IF NOT EXISTS idx_cases_contact ON cases (contact_id, status)', 'CREATE INDEX IF NOT EXISTS idx_cases_status ON cases (status)', 'CREATE INDEX IF NOT EXISTS idx_caseev_case ON case_events (case_id, ts)', 'CREATE INDEX IF NOT EXISTS idx_pay_contact ON mp_payments (contact_id, ts)', 'CREATE INDEX IF NOT EXISTS idx_act_user ON activity (user_id, kind, minute)', 'CREATE INDEX IF NOT EXISTS idx_pick_when ON pickups (when_ts)']) { try { await env.DB.prepare(ix).run(); } catch (e) { /* tabla sin esa columna */ } }
+  // Limpieza de mensajes repetidos: una sola vez (es una consulta pesada)
+  if (!(await env.DB.prepare("SELECT value FROM settings WHERE key = 'dedupe_v1'").first())) {
+    try { await env.DB.prepare("DELETE FROM messages WHERE direction = 'out' AND sent_by = 'app' AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.contact_id = messages.contact_id AND m2.direction = 'out' AND m2.sent_by <> 'app' AND m2.text = messages.text AND ABS(m2.ts - messages.ts) < 180000)").run(); } catch (e) { /* se intenta otro día */ }
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('dedupe_v1', '1')").run();
+  }
   // Carga una sola vez las respuestas automáticas elegidas por Mar y las deja activadas
   const seeded = await env.DB.prepare("SELECT value FROM settings WHERE key = 'replies_seed'").first();
   if (!seeded && !env.NO_SEED) {

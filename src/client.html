@@ -128,8 +128,10 @@ const state = { me: null, view: 'inicio', filter: 'todos', acc: '', q: '', conta
 // ---------- registro de actividad ----------
 let lastInput = Date.now();
 ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach((e) => addEventListener(e, () => { lastInput = Date.now(); }, { passive: true }));
+let beatN = 0;
 async function beat() {
   if (!state.me) return;
+  if (document.hidden && (beatN++ % 4)) return; // con la pestaña escondida, solo cada 2 minutos
   const active = document.visibilityState === 'visible' && Date.now() - lastInput < 90000;
   try { const d = await api('/api/heartbeat', { active }); state.alerts = d.alerts; state.waiting = d.waiting; paintBadges(); } catch (e) {}
 }
@@ -198,7 +200,7 @@ async function checkAvisos(d) {
   const b = $('#b-inicio'); if (b) b.innerHTML = d.avisos.length ? `<span class="badge">${d.avisos.length}</span>` : '';
 }
 // revisa avisos aunque la persona esté en otra pantalla
-setInterval(async () => { if (state.me && state.view !== 'inicio') { try { checkAvisos(await api('/api/home')); } catch (e) {} } }, 60000);
+setInterval(async () => { if (state.me && state.view !== 'inicio' && !document.hidden) { try { checkAvisos(await api('/api/home')); } catch (e) {} } }, 60000);
 async function viewHome() {
   clearInterval(homeTimer);
   $('#main').innerHTML = '<div class="home" id="home"><div class="empty">Cargando tu día…</div></div>';
@@ -228,7 +230,7 @@ async function viewHome() {
     h.querySelectorAll('[data-go]').forEach((el) => el.onclick = () => go(el.dataset.go));
     if ($('#noti')) $('#noti').onclick = async (e) => { e.stopPropagation(); await Notification.requestPermission(); paint(); };
   };
-  await paint(); homeTimer = setInterval(paint, 20000);
+  await paint(); homeTimer = setInterval(() => { if (!document.hidden) paint(); }, 45000);
 }
 
 // ---------- BANDEJA ----------
@@ -251,7 +253,7 @@ async function viewInbox() {
   await loadList();
   if (state.contactId) openChat(state.contactId, true);
   clearInterval(inboxTimer);
-  inboxTimer = setInterval(() => { if (state.view !== 'bandeja') return clearInterval(inboxTimer); loadList(); if (state.contactId) openChat(state.contactId, false); }, 8000);
+  inboxTimer = setInterval(() => { if (state.view !== 'bandeja') return clearInterval(inboxTimer); if (document.hidden) return; loadList(); if (state.contactId) openChat(state.contactId, false); }, 20000);
 }
 async function loadList() {
   const d = await api('/api/contacts?filter=' + state.filter + '&canal=' + state.canal + '&acc=' + encodeURIComponent(state.canal === 'instagram' ? state.acc : '') + '&q=' + encodeURIComponent(state.q));
