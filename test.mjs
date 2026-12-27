@@ -342,8 +342,10 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const d = (await call('/api/contacts/trf2')).d;
   ok(d.payments.length === 1 && d.payments[0].kind === 'transferencia' && d.payments[0].proof === 'https://img/comp.jpg', 'comprobante queda en Pagos con la foto');
   const l = (await call('/api/contacts?q=juanita.transf')).d.contacts[0];
-  ok(l.last_pay === 'transferencia|por_revisar', 'la lista muestra «Mandó comprobante» al lado del nombre');
-  await call('/api/payments/' + encodeURIComponent(d.payments[0].id) + '/confirm', { amount: '15990' });
-  ok((await call('/api/contacts/trf2')).d.payments[0].status === 'confirmado', 'Sí llegó: queda confirmado');
+  ok(l.last_pay.startsWith('transferencia|por_revisar'), 'la lista muestra «Mandó comprobante» al lado del nombre');
+  await call('/api/payments/' + encodeURIComponent(d.payments[0].id) + '/confirm', { amount: '20.000', total: '39.990' });
+  const p0 = (await call('/api/contacts/trf2')).d.payments[0];
+  ok(p0.status === 'confirmado' && p0.amount === 20000 && p0.total_due === 39990, 'Sí llegó: queda confirmado con abono de 20.000 de 39.990');
+  ok((await call('/api/contacts?q=juanita.transf')).d.contacts[0].last_pay === 'transferencia|confirmado|20000|39990', 'la lista sabe que es un abono');
   globalThis.fetch = prev;
 }

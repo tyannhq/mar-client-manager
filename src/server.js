@@ -126,6 +126,7 @@ const MIGRATIONS = [
   'ALTER TABLE mp_payments ADD COLUMN kind TEXT',
   'ALTER TABLE mp_payments ADD COLUMN proof TEXT',
   'ALTER TABLE mp_payments ADD COLUMN ref TEXT',
+  'ALTER TABLE mp_payments ADD COLUMN total_due INTEGER',
   'ALTER TABLE contacts ADD COLUMN transfer_sent_at INTEGER',
   // Limpia mensajes repetidos: la copia de Instagram de un mensaje que ya se había enviado desde el sistema
   "DELETE FROM messages WHERE direction = 'out' AND sent_by = 'app' AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.contact_id = messages.contact_id AND m2.direction = 'out' AND m2.sent_by <> 'app' AND m2.text = messages.text AND ABS(m2.ts - messages.ts) < 180000)",
@@ -761,14 +762,15 @@ async function handleMpWebhook(req, env, url) {
   if (p.status !== 'approved') return new Response('ok');
   const seen = await env.DB.prepare('SELECT id FROM mp_payments WHERE id = ?').bind(pid).first();
   if (seen) return new Response('ok');
-  const ref = String(p.external_reference || ''); const m = ref.match(/^c:([^|]+)(?:\|o:(.+))?$/);
-  const cid = m ? m[1] : null; const oid = m && m[2] ? m[2] : null;
+  const ref = String(p.external_reference || ''); const m = ref.match(/^c:([^|]+)(?:\|o:([^|]+))?(?:\|d:(\d+))?$/);
+  const cid = m ? m[1] : null; const oid = m && m[2] ? m[2] : null; const due = m && m[3] ? Number(m[3]) : null;
   const amount = Math.round(Number(p.transaction_amount) || 0);
-  await env.DB.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind, ref) VALUES (?, ?, ?, ?, 'aprobado', ?, 'mercadopago', ?)").bind(pid, cid, oid, amount, now(), String(p.id)).run();
+  const odue = oid ? await env.DB.prepare('SELECT total FROM orders WHERE id = ?').bind(oid).first() : null;
+  await env.DB.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind, ref, total_due) VALUES (?, ?, ?, ?, 'aprobado', ?, 'mercadopago', ?, ?)").bind(pid, cid, oid, amount, now(), String(p.id), due || (odue && odue.total) || null).run();
   const c = cid ? await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first() : null;
-  if (oid) await env.DB.prepare("UPDATE orders SET status = 'pagado', pay_method = 'mercadopago', review_note = ?, updated_at = ? WHERE id = ? AND status <> 'pagado'").bind('Pagado por Mercado Pago (' + pid + ')', now(), oid).run();
+  if (oid && !due) await env.DB.prepare("UPDATE orders SET status = 'pagado', pay_method = 'mercadopago', review_note = ?, updated_at = ? WHERE id = ? AND status <> 'pagado'").bind('Pagado por Mercado Pago (' + pid + ')', now(), oid).run();
   if (c) await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(c.id).run();
-  await addAlert(env, 'pago', 'Pago aprobado por Mercado Pago: ' + fmtMoney(amount) + (c ? ' de ' + (c.username ? '@' + c.username : 'clienta') : '') + (oid ? '' : ' (revisa a qué pedido corresponde)'), 'pedidos');
+  await addAlert(env, 'pago', 'Pago aprobado por Mercado Pago: ' + fmtMoney(amount) + (due && amount < due ? ' (abono de ' + fmtMoney(due) + ', falta ' + fmtMoney(due - amount) + ')' : '') + (c ? ' de ' + (c.username ? '@' + c.username : 'clienta') : '') + (oid ? '' : ' (revisa a qué pedido corresponde)'), 'pedidos');
   return new Response('ok');
 }
 
@@ -1032,7 +1034,7 @@ async function api(req, env, ctx, url) {
     else if (['pregunta', 'compra', 'pago', 'problema'].includes(filter)) where += ' AND c.tag = \'' + filter + '\'';
     // La misma clienta (mismo usuario de Instagram) puede tener chat con las dos cuentas de la tienda
     const twin = "FROM contacts c2 LEFT JOIN accounts a2 ON a2.id = c2.account_id WHERE c.username IS NOT NULL AND c.username <> '' AND LOWER(c2.username) = LOWER(c.username) AND c2.account_id <> c.account_id ORDER BY c2.last_msg_at DESC LIMIT 1";
-    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at, (SELECT p.kind || char(124) || p.status FROM mp_payments p WHERE p.contact_id = c.id AND p.ts > ' + (now() - 14 * 86400e3) + ' ORDER BY p.ts DESC LIMIT 1) AS last_pay FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(...(accF ? [q, q, accF.toLowerCase()] : [q, q])).all();
+    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at, (SELECT p.kind || char(124) || p.status || char(124) || COALESCE(p.amount, 0) || char(124) || COALESCE(p.total_due, 0) FROM mp_payments p WHERE p.contact_id = c.id AND p.ts > ' + (now() - 14 * 86400e3) + ' ORDER BY p.ts DESC LIMIT 1) AS last_pay FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(...(accF ? [q, q, accF.toLowerCase()] : [q, q])).all();
     return json({ contacts: rows.results || [] });
   }
   const mContact = path.match(/^\/api\/contacts\/([^/]+)$/);
@@ -1078,7 +1080,8 @@ async function api(req, env, ctx, url) {
   const mPay = path.match(/^\/api\/payments\/([^/]+)\/confirm$/);
   if (mPay && method === 'POST') {
     const st = body.no ? 'no_llego' : 'confirmado';
-    await env.DB.prepare("UPDATE mp_payments SET status = ?, amount = COALESCE(?, amount) WHERE id = ? AND kind = 'transferencia'").bind(st, body.amount ? Math.round(Number(String(body.amount).replace(/[^0-9]/g, ''))) || null : null, decodeURIComponent(mPay[1])).run();
+    const num = (v) => (v ? Math.round(Number(String(v).replace(/[^0-9]/g, ''))) || null : null);
+    await env.DB.prepare("UPDATE mp_payments SET status = ?, amount = COALESCE(?, amount), total_due = COALESCE(?, total_due) WHERE id = ? AND kind = 'transferencia'").bind(st, num(body.amount), num(body.total), decodeURIComponent(mPay[1])).run();
     return json({ ok: true });
   }
   const mMp = path.match(/^\/api\/contacts\/([^/]+)\/mp-link$/);
@@ -1093,11 +1096,12 @@ async function api(req, env, ctx, url) {
     const fee = !!body.card_fee; const total = fee ? Math.round(base * 1.05) : base;
     const title = String(body.title || 'Compra Fashion Store').slice(0, 120);
     const oid = body.order_id ? String(body.order_id) : '';
+    const due = Math.round(Number(String(body.total || '').replace(/[^0-9]/g, '')) || 0) || null;
     let pref;
     try {
       pref = await mpFetch(env, '/checkout/preferences', { method: 'POST', body: JSON.stringify({
         items: [{ title, quantity: 1, unit_price: total, currency_id: 'CLP' }],
-        external_reference: 'c:' + c.id + (oid ? '|o:' + oid : ''),
+        external_reference: 'c:' + c.id + (oid ? '|o:' + oid : '') + (due ? '|d:' + due : ''),
         notification_url: url.origin + '/mp-webhook',
         statement_descriptor: 'FASHIONSTORE',
       }) });

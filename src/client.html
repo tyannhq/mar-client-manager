@@ -45,6 +45,7 @@ h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:0 0 10px}
 .actions{display:flex;gap:6px;flex-wrap:wrap;padding:0 10px 10px}
 .canal{display:flex;gap:6px;padding:12px 12px 0}.canal button{flex:1;background:#f5f0f2;color:var(--ink);font-weight:600}.canal button.on.ig{background:var(--rose);color:#fff}.canal button.on.wsp{background:var(--green);color:#fff}
 .wsp-reply{border-top:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.paysum{padding:8px 10px;border-radius:10px;margin-bottom:8px;font-size:14px}.paysum.full{background:#d9f2e3;color:#1f6b43}.paysum.part{background:#fff3cd;color:#5c4300}
 .chip.paid{background:#d9f2e3;color:#1f6b43}
 .chip.pending{background:#fff3cd;color:#7a5600}
 .chip.both{background:#fff3cd;color:#7a5600}
@@ -308,13 +309,16 @@ async function openChat(id, force) {
       <label>Qué está comprando</label><input id="mpt" value="${esc(o ? o.items : '')}" placeholder="Ej: Vestido negro talla M">
       <label>Monto (sin puntos)</label><input id="mpa" inputmode="numeric" value="${o ? esc(String(o.total)) : ''}" placeholder="Ej: 19990">
       <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="mpf" style="width:auto" checked> Sumar 5% de comisión por pago con tarjeta</label>
+      <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="mpab" style="width:auto"> Es un abono (paga una parte)</label>
+      <div id="mpabw" style="display:none"><label>Total de la compra</label><input id="mptot" inputmode="numeric" placeholder="Ej: 39990"></div>
       <p class="small mute" id="mpv"></p><div class="row"><button class="sec grow" id="cx">Cancelar</button><button class="grow" id="ok">Mandar link</button></div>`, (w) => {
       const upd = () => { const a = Number(String($('#mpa', w).value).replace(/[^0-9]/g, '')) || 0; $('#mpv', w).textContent = a ? 'La clienta paga: ' + money($('#mpf', w).checked ? Math.round(a * 1.05) : a) : ''; };
       $('#mpa', w).oninput = upd; $('#mpf', w).onchange = upd; upd();
+      $('#mpab', w).onchange = () => { $('#mpabw', w).style.display = $('#mpab', w).checked ? '' : 'none'; };
       $('#cx', w).onclick = () => w.remove();
       $('#ok', w).onclick = async () => {
         $('#ok', w).disabled = true;
-        try { const r = await api('/api/contacts/' + encodeURIComponent(id) + '/mp-link', { title: $('#mpt', w).value, amount: $('#mpa', w).value, card_fee: $('#mpf', w).checked, order_id: o ? o.id : '' }); w.remove(); toast('Link enviado por ' + money(r.total)); openChat(id, true); loadList(); }
+        try { const r = await api('/api/contacts/' + encodeURIComponent(id) + '/mp-link', { title: $('#mpt', w).value, amount: $('#mpa', w).value, card_fee: $('#mpf', w).checked, order_id: o ? o.id : '', total: $('#mpab', w).checked ? $('#mptot', w).value : '' }); w.remove(); toast('Link enviado por ' + money(r.total)); openChat(id, true); loadList(); }
         catch (e) { toast(e.message); $('#ok', w).disabled = false; }
       };
     });
@@ -335,18 +339,34 @@ function msgHtml(m, wa) {
 // Aviso de pago al lado del nombre
 function payChip(lp) {
   if (!lp) return '';
-  const [k, st] = String(lp).split('|');
+  const [k, st, am, due] = String(lp).split('|');
   if (st === 'no_llego') return ' <span class="chip problema">Pago no llegó</span>';
+  if ((st === 'aprobado' || st === 'confirmado') && Number(due) && Number(am) < Number(due)) return ' <span class="chip pending">🟡 Abonó · ' + (k === 'mercadopago' ? 'Mercado Pago' : 'transferencia') + '</span>';
   if (k === 'mercadopago') return ' <span class="chip paid">💰 Pagó · Mercado Pago</span>';
   return st === 'confirmado' ? ' <span class="chip paid">💰 Pagó · transferencia</span>' : ' <span class="chip pending">🧾 Mandó comprobante · revisar</span>';
 }
+// Resumen: total de la compra, cuánto se ha pagado y cuánto falta (abonos)
+function paySummary(ps) {
+  const ok = ps.filter((p) => p.status === 'aprobado' || p.status === 'confirmado');
+  const withDue = ps.find((p) => p.total_due);
+  if (!withDue) return '';
+  const due = withDue.total_due;
+  const paid = ok.filter((p) => p.total_due === due).reduce((a, p) => a + (p.amount || 0), 0);
+  if (!paid) return `<div class="small" style="margin-bottom:6px">Total de la compra: <b>${money(due)}</b> · todavía sin pagos confirmados</div>`;
+  return paid >= due ? `<div class="paysum full">✅ <b>Pagado completo</b> · ${money(paid)} de ${money(due)}</div>`
+    : `<div class="paysum part">🟡 <b>Abonó ${money(paid)} de ${money(due)}</b> · falta <b>${money(due - paid)}</b></div>`;
+}
+function payLabel(p) {
+  if (!p.amount || !p.total_due) return '';
+  return p.amount >= p.total_due ? ' · <span style="color:#2e7d4f">pago completo</span>' : ' · <span style="color:#7a5600">abono</span>';
+}
 function payCard(d) {
   const ps = d.payments || []; if (!ps.length) return '';
-  return `<div class="card blk" style="border-color:#2e9e5b"><h2>Pagos</h2>${ps.map((p) => {
+  return `<div class="card blk" style="border-color:#2e9e5b"><h2>Pagos</h2>${paySummary(ps)}${ps.map((p) => {
     const when = dt(p.ts); const by = (d.twins || []).length && p.account_username ? ' · por ' + esc(acct(p.account_username)) : '';
-    if (p.kind === 'mercadopago') return `<div class="ord"><b style="color:#2e7d4f">Pagó con link de Mercado Pago${p.amount ? ' · ' + money(p.amount) : ''}</b><div class="small">N° de operación: <b>${esc(p.ref || p.id)}</b> · aprobado por Mercado Pago</div><div class="small mute">${when}${by}</div></div>`;
+    if (p.kind === 'mercadopago') return `<div class="ord"><b style="color:#2e7d4f">Pagó con link de Mercado Pago${p.amount ? ' · ' + money(p.amount) : ''}</b>${payLabel(p)}<div class="small">N° de operación: <b>${esc(p.ref || p.id)}</b> · aprobado por Mercado Pago</div><div class="small mute">${when}${by}</div></div>`;
     const st = p.status === 'confirmado' ? '<span style="color:#2e7d4f"><b>Confirmado: el pago llegó</b></span>' : p.status === 'no_llego' ? '<span style="color:var(--red)"><b>Marcado: el pago no llegó</b></span>' : '<b>Por revisar en el banco</b>';
-    return `<div class="ord"><b>Pagó con transferencia${p.amount ? ' · ' + money(p.amount) : ''}</b><div class="small">${st}</div>${p.proof ? `<a href="${esc(p.proof)}" target="_blank" rel="noopener"><img src="${esc(p.proof)}" alt="comprobante" style="max-width:100%;border-radius:8px;margin:6px 0"></a>` : ''}<div class="small mute">Comprobante recibido ${when}${by}</div>
+    return `<div class="ord"><b>Pagó con transferencia${p.amount ? ' · ' + money(p.amount) : ''}</b>${payLabel(p)}<div class="small">${st}</div>${p.proof ? `<a href="${esc(p.proof)}" target="_blank" rel="noopener"><img src="${esc(p.proof)}" alt="comprobante" style="max-width:100%;border-radius:8px;margin:6px 0"></a>` : ''}<div class="small mute">Comprobante recibido ${when}${by}</div>
       ${p.status === 'por_revisar' ? `<div class="row" style="gap:6px;margin-top:6px"><button class="green" data-pok="${esc(p.id)}">Sí llegó</button><button class="sec" data-pno="${esc(p.id)}">No llegó</button></div>` : ''}</div>`;
   }).join('')}</div>`;
 }
@@ -365,9 +385,18 @@ function renderSide(d) {
   $('#fedit').onclick = () => clientModal(f || Object.assign({ usuario: d.contact.username || '', nombre: d.contact.name || '', red: isWa(d.contact) ? 'WhatsApp' : 'Instagram', telefono: isWa(d.contact) ? waNum(d.contact) : '' }, datosDesdeMensajes(d.messages)), () => openChat(d.contact.id, true));
   document.querySelectorAll('[data-pok],[data-pno]').forEach((b) => b.onclick = async () => {
     const no = !!b.dataset.pno; const pid = b.dataset.pok || b.dataset.pno;
-    const amount = no ? '' : window.prompt('¿Cuánto llegó? (opcional, sin puntos)', '');
-    if (amount === null) return;
-    await api('/api/payments/' + encodeURIComponent(pid) + '/confirm', { no, amount }); toast(no ? 'Marcado: el pago no llegó' : 'Pago confirmado'); openChat(d.contact.id, true); loadList();
+    if (no) { await api('/api/payments/' + encodeURIComponent(pid) + '/confirm', { no: true }); toast('Marcado: el pago no llegó'); openChat(d.contact.id, true); loadList(); return; }
+    const o = d.orders.find((x) => ['no_pagado', 'por_revisar', 'ofrecido'].includes(x.status));
+    const prevDue = ((d.payments || []).find((p) => p.total_due) || {}).total_due;
+    modal(`<h2>Confirmar pago</h2><label>¿Cuánto llegó? (sin puntos)</label><input id="pa" inputmode="numeric" placeholder="Ej: 20000">
+      <label>Total de la compra (sin puntos)</label><input id="pt" inputmode="numeric" value="${esc(String(prevDue || (o ? o.total : '') || ''))}" placeholder="Ej: 39990">
+      <p class="small" id="pr"></p><div class="row"><button class="sec grow" id="cx">Cancelar</button><button class="green grow" id="ok">Confirmar</button></div>`, (w) => {
+      const n = (v) => Number(String(v).replace(/[^0-9]/g, '')) || 0;
+      const upd = () => { const a = n($('#pa', w).value), t = n($('#pt', w).value); $('#pr', w).innerHTML = a && t ? (a >= t ? '✅ <b>Pago completo</b>' : '🟡 <b>Abono</b>: falta ' + money(t - a)) : ''; };
+      $('#pa', w).oninput = upd; $('#pt', w).oninput = upd; upd();
+      $('#cx', w).onclick = () => w.remove();
+      $('#ok', w).onclick = async () => { await api('/api/payments/' + encodeURIComponent(pid) + '/confirm', { amount: $('#pa', w).value, total: $('#pt', w).value }); w.remove(); toast('Pago confirmado'); openChat(d.contact.id, true); loadList(); };
+    });
   });
   if ($('#gocase')) $('#gocase').onclick = () => { state.caseId = d.openCase.id; state.view = 'problemas'; location.hash = 'problemas'; render(); };
 }
