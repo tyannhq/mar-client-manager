@@ -146,6 +146,11 @@ async function ensureSchema(env) {
       await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('mid_unique_v1', '1')").run();
     } catch (e) { /* se reintenta en la próxima vuelta */ }
   }
+  // 27/12: Mar pidió borrar el pedido repetido de Reloj Armani (quedó el que tiene el abono)
+  if (!(await env.DB.prepare("SELECT value FROM settings WHERE key = 'fix_dup_order_2712'").first())) {
+    await env.DB.prepare("UPDATE orders SET status = 'anulado', updated_at = ? WHERE id = 'ba91605d-56f0-4c1d-8c89-90a95ecb6e63'").bind(now()).run();
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('fix_dup_order_2712', '1')").run();
+  }
   // Limpieza de mensajes repetidos: una sola vez (es una consulta pesada)
   if (!(await env.DB.prepare("SELECT value FROM settings WHERE key = 'dedupe_v1'").first())) {
     try { await env.DB.prepare("DELETE FROM messages WHERE direction = 'out' AND sent_by = 'app' AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.contact_id = messages.contact_id AND m2.direction = 'out' AND m2.sent_by <> 'app' AND m2.text = messages.text AND ABS(m2.ts - messages.ts) < 180000)").run(); } catch (e) { /* se intenta otro día */ }
