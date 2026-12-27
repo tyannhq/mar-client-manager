@@ -122,6 +122,11 @@ const MIGRATIONS = [
   'ALTER TABLE contacts ADD COLUMN hist_from INTEGER',
   'ALTER TABLE contacts ADD COLUMN no_profile INTEGER',
   'ALTER TABLE contacts ADD COLUMN hist_tried INTEGER',
+  'CREATE TABLE IF NOT EXISTS mp_payments (id TEXT PRIMARY KEY, contact_id TEXT, order_id TEXT, amount INTEGER, status TEXT, ts INTEGER)',
+  'ALTER TABLE mp_payments ADD COLUMN kind TEXT',
+  'ALTER TABLE mp_payments ADD COLUMN proof TEXT',
+  'ALTER TABLE mp_payments ADD COLUMN ref TEXT',
+  'ALTER TABLE contacts ADD COLUMN transfer_sent_at INTEGER',
   // Limpia mensajes repetidos: la copia de Instagram de un mensaje que ya se había enviado desde el sistema
   "DELETE FROM messages WHERE direction = 'out' AND sent_by = 'app' AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.contact_id = messages.contact_id AND m2.direction = 'out' AND m2.sent_by <> 'app' AND m2.text = messages.text AND ABS(m2.ts - messages.ts) < 180000)",
 ];
@@ -442,9 +447,19 @@ async function processEvent(env, accountId, ev) {
   }
   await maybeWelcome(env, contact, text, lastBefore, ts);
 
-  // Comprobante: foto o archivo mientras tiene un pedido sin pagar
+  // Comprobante: foto o archivo mientras tiene un pedido sin pagar o después de pedirle los datos de transferencia
   if (att && (att.type === 'image' || att.type === 'file')) {
     const order = await env.DB.prepare("SELECT * FROM orders WHERE contact_id = ? AND status = 'no_pagado' ORDER BY created_at DESC").bind(contactId).first();
+    const askedTransfer = contact.transfer_sent_at && ts - contact.transfer_sent_at < 7 * 86400e3;
+    if (order || askedTransfer) {
+      await env.DB.prepare("INSERT OR IGNORE INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind, proof, ref) VALUES (?, ?, ?, ?, 'por_revisar', ?, 'transferencia', ?, ?)")
+        .bind('tr:' + (msg.mid || uid()), contactId, order ? order.id : null, order ? order.total : null, ts, att.payload && att.payload.url ? att.payload.url : null, msg.mid || null).run();
+      await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(contactId).run();
+    }
+    if (!order && askedTransfer) {
+      await addAlert(env, 'pago', 'Comprobante de transferencia de ' + (contact.username ? '@' + contact.username : 'clienta') + ': revisa que haya llegado el pago', 'bandeja');
+      return;
+    }
     if (order) {
       await env.DB.prepare("UPDATE orders SET status = 'por_revisar', updated_at = ? WHERE id = ?").bind(now(), order.id).run();
       await addAlert(env, 'pago', 'Comprobante recibido de ' + (contact.username ? '@' + contact.username : 'clienta') + ' por ' + fmtMoney(order.total) + ': revisar el pago', 'pedidos');
@@ -728,6 +743,35 @@ async function importOneUser(env, acc, igsid, hours) {
   return importConversation(env, acc, cv, now() - (hours || 4380) * 3600e3, { left: 12, halved: 0 }, token);
 }
 
+// ---------- Mercado Pago ----------
+// La clave (MP_ACCESS_TOKEN) se guarda solo en las variables de Cloudflare, nunca en el código
+async function mpFetch(env, path, opts = {}) {
+  const r = await fetch('https://api.mercadopago.com' + path, { ...opts, headers: { Authorization: 'Bearer ' + env.MP_ACCESS_TOKEN, 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((d && (d.message || d.error)) || ('Mercado Pago respondió ' + r.status));
+  return d;
+}
+async function handleMpWebhook(req, env, url) {
+  let body = {}; try { body = await req.json(); } catch (e) { body = {}; }
+  const type = body.type || body.topic || url.searchParams.get('type') || url.searchParams.get('topic');
+  const pid = String((body.data && body.data.id) || url.searchParams.get('data.id') || url.searchParams.get('id') || '');
+  if (type !== 'payment' || !pid || !env.MP_ACCESS_TOKEN) return new Response('ok');
+  // No se confía en el aviso: se pregunta el pago directo a Mercado Pago
+  let p; try { p = await mpFetch(env, '/v1/payments/' + encodeURIComponent(pid)); } catch (e) { return new Response('ok'); }
+  if (p.status !== 'approved') return new Response('ok');
+  const seen = await env.DB.prepare('SELECT id FROM mp_payments WHERE id = ?').bind(pid).first();
+  if (seen) return new Response('ok');
+  const ref = String(p.external_reference || ''); const m = ref.match(/^c:([^|]+)(?:\|o:(.+))?$/);
+  const cid = m ? m[1] : null; const oid = m && m[2] ? m[2] : null;
+  const amount = Math.round(Number(p.transaction_amount) || 0);
+  await env.DB.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind, ref) VALUES (?, ?, ?, ?, 'aprobado', ?, 'mercadopago', ?)").bind(pid, cid, oid, amount, now(), String(p.id)).run();
+  const c = cid ? await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first() : null;
+  if (oid) await env.DB.prepare("UPDATE orders SET status = 'pagado', pay_method = 'mercadopago', review_note = ?, updated_at = ? WHERE id = ? AND status <> 'pagado'").bind('Pagado por Mercado Pago (' + pid + ')', now(), oid).run();
+  if (c) await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(c.id).run();
+  await addAlert(env, 'pago', 'Pago aprobado por Mercado Pago: ' + fmtMoney(amount) + (c ? ' de ' + (c.username ? '@' + c.username : 'clienta') : '') + (oid ? '' : ' (revisa a qué pedido corresponde)'), 'pedidos');
+  return new Response('ok');
+}
+
 async function importHistory(env, hours, opts = {}) {
   const since = now() - hours * 3600e3;
   const accs = (await env.DB.prepare("SELECT * FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all()).results || [];
@@ -988,7 +1032,7 @@ async function api(req, env, ctx, url) {
     else if (['pregunta', 'compra', 'pago', 'problema'].includes(filter)) where += ' AND c.tag = \'' + filter + '\'';
     // La misma clienta (mismo usuario de Instagram) puede tener chat con las dos cuentas de la tienda
     const twin = "FROM contacts c2 LEFT JOIN accounts a2 ON a2.id = c2.account_id WHERE c.username IS NOT NULL AND c.username <> '' AND LOWER(c2.username) = LOWER(c.username) AND c2.account_id <> c.account_id ORDER BY c2.last_msg_at DESC LIMIT 1";
-    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(...(accF ? [q, q, accF.toLowerCase()] : [q, q])).all();
+    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at, (SELECT p.kind || char(124) || p.status FROM mp_payments p WHERE p.contact_id = c.id AND p.ts > ' + (now() - 14 * 86400e3) + ' ORDER BY p.ts DESC LIMIT 1) AS last_pay FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(...(accF ? [q, q, accF.toLowerCase()] : [q, q])).all();
     return json({ contacts: rows.results || [] });
   }
   const mContact = path.match(/^\/api\/contacts\/([^/]+)$/);
@@ -1002,7 +1046,8 @@ async function api(req, env, ctx, url) {
     const orders = await env.DB.prepare('SELECT o.*, a.username AS account_username FROM orders o LEFT JOIN contacts k ON k.id = o.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE o.contact_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY o.created_at DESC').bind(...ids).all();
     const cs = await env.DB.prepare("SELECT * FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(c.id).first();
     const ficha = c.username ? await env.DB.prepare('SELECT * FROM clients WHERE ukey = ?').bind(c.username.toLowerCase()).first() : null;
-    return json({ contact: c, messages: (msgs.results || []).reverse(), orders: orders.results || [], openCase: cs || null, ficha: ficha || null, twins });
+    const pays = (await env.DB.prepare('SELECT p.*, a.username AS account_username FROM mp_payments p LEFT JOIN contacts k ON k.id = p.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE p.contact_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY p.ts DESC LIMIT 20').bind(...ids).all()).results || [];
+    return json({ contact: c, messages: (msgs.results || []).reverse(), orders: orders.results || [], openCase: cs || null, ficha: ficha || null, twins, payments: pays });
   }
   const mSend = path.match(/^\/api\/contacts\/([^/]+)\/send$/);
   if (mSend && method === 'POST') {
@@ -1027,8 +1072,42 @@ async function api(req, env, ctx, url) {
     const text = (await getSetting(env, 'transfer_text', DEFAULT_TRANSFER)) + '\n\nCuando transfieras, mándame el comprobante por aquí 💕';
     try { await sendInstagram(env, c, { text }, me.id); }
     catch (e) { return bad(/2534022|outside of allowed window|window/i.test(e.message) ? WINDOW_MSG : 'Instagram no aceptó el mensaje: ' + e.message); }
-    await env.DB.prepare("UPDATE contacts SET tag = 'compra' WHERE id = ? AND (tag IS NULL OR tag IN ('pregunta'))").bind(c.id).run();
+    await env.DB.prepare("UPDATE contacts SET transfer_sent_at = ?, tag = CASE WHEN tag IS NULL OR tag = 'pregunta' THEN 'compra' ELSE tag END WHERE id = ?").bind(now(), c.id).run();
     return json({ ok: true });
+  }
+  const mPay = path.match(/^\/api\/payments\/([^/]+)\/confirm$/);
+  if (mPay && method === 'POST') {
+    const st = body.no ? 'no_llego' : 'confirmado';
+    await env.DB.prepare("UPDATE mp_payments SET status = ?, amount = COALESCE(?, amount) WHERE id = ? AND kind = 'transferencia'").bind(st, body.amount ? Math.round(Number(String(body.amount).replace(/[^0-9]/g, ''))) || null : null, decodeURIComponent(mPay[1])).run();
+    return json({ ok: true });
+  }
+  const mMp = path.match(/^\/api\/contacts\/([^/]+)\/mp-link$/);
+  if (mMp && method === 'POST') {
+    if (!env.MP_ACCESS_TOKEN) return bad('Mercado Pago todavía no está conectado: falta guardar la clave MP_ACCESS_TOKEN en Cloudflare.', 409);
+    const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mMp[1]).first();
+    if (!c) return bad('No existe', 404);
+    if (isWa(c)) return bad(WA_ONLY_APP, 403);
+    if (c.last_in_at && now() - c.last_in_at > 24 * 3600e3) return bad(WINDOW_MSG, 409);
+    const base = Math.round(Number(String(body.amount || '').replace(/[^0-9]/g, '')) || 0);
+    if (base < 100) return bad('Escribe el monto');
+    const fee = !!body.card_fee; const total = fee ? Math.round(base * 1.05) : base;
+    const title = String(body.title || 'Compra Fashion Store').slice(0, 120);
+    const oid = body.order_id ? String(body.order_id) : '';
+    let pref;
+    try {
+      pref = await mpFetch(env, '/checkout/preferences', { method: 'POST', body: JSON.stringify({
+        items: [{ title, quantity: 1, unit_price: total, currency_id: 'CLP' }],
+        external_reference: 'c:' + c.id + (oid ? '|o:' + oid : ''),
+        notification_url: url.origin + '/mp-webhook',
+        statement_descriptor: 'FASHIONSTORE',
+      }) });
+    } catch (e) { return bad('Mercado Pago no creó el link: ' + e.message); }
+    const link = pref.init_point;
+    const text = 'Aquí tienes tu link de pago 💕\n' + title + ': ' + fmtMoney(total) + (fee ? ' (incluye 5% de comisión por pago con tarjeta)' : '') + '\n' + link + '\n\nCuando pagues, me llega el aviso automáticamente 😊';
+    try { await sendInstagram(env, c, { text }, me.id); }
+    catch (e) { return bad(/2534022|outside of allowed window|window/i.test(e.message) ? WINDOW_MSG : 'Instagram no aceptó el mensaje: ' + e.message); }
+    if (oid) await env.DB.prepare("UPDATE orders SET pay_method = 'mercadopago', status = CASE WHEN status = 'ofrecido' THEN 'no_pagado' ELSE status END, updated_at = ? WHERE id = ?").bind(now(), oid).run();
+    return json({ ok: true, link, total });
   }
   const mTag = path.match(/^\/api\/contacts\/([^/]+)\/tag$/);
   if (mTag && method === 'POST') {
@@ -1407,7 +1486,7 @@ async function api(req, env, ctx, url) {
     return json(await openers(env, Math.min(60, Math.max(1, Number(url.searchParams.get('days')) || 30))));
   }
   if (path === '/api/settings' && method === 'GET') {
-    return json({ transfer_text: await getSetting(env, 'transfer_text', DEFAULT_TRANSFER), goal_min: await getSetting(env, 'goal_min', '10'),
+    return json({ mp_set: !!env.MP_ACCESS_TOKEN, transfer_text: await getSetting(env, 'transfer_text', DEFAULT_TRANSFER), goal_min: await getSetting(env, 'goal_min', '10'),
       welcome_on: (await getSetting(env, 'welcome_on', '0')) === '1', welcome_gap_h: await getSetting(env, 'welcome_gap_h', '12'),
       replies: await Promise.all(REPLY_TYPES.map(async (t) => ({ ...t, text: await replyText(env, t.key) }))) });
   }
@@ -1526,6 +1605,7 @@ export default {
         }
         if (req.method === 'POST') return handleWebhook(req, env, ctx);
       }
+      if (url.pathname === '/mp-webhook' && req.method === 'POST') return handleMpWebhook(req, env, url);
       if (url.pathname === '/cron') {
         const vt = await verifyToken(env);
         if (!vt || url.searchParams.get('key') !== vt) return new Response('no autorizado', { status: 403 });

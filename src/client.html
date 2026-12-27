@@ -45,6 +45,8 @@ h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:0 0 10px}
 .actions{display:flex;gap:6px;flex-wrap:wrap;padding:0 10px 10px}
 .canal{display:flex;gap:6px;padding:12px 12px 0}.canal button{flex:1;background:#f5f0f2;color:var(--ink);font-weight:600}.canal button.on.ig{background:var(--rose);color:#fff}.canal button.on.wsp{background:var(--green);color:#fff}
 .wsp-reply{border-top:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.chip.paid{background:#d9f2e3;color:#1f6b43}
+.chip.pending{background:#fff3cd;color:#7a5600}
 .chip.both{background:#fff3cd;color:#7a5600}
 .twin{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:8px;padding:8px 10px;border-radius:10px;background:#fff3cd;color:#5c4300;font-size:13px}
 a.btn-wsp{display:inline-block;background:#25a244;color:#fff;font-weight:700;border-radius:10px;padding:10px 16px;text-decoration:none}
@@ -254,7 +256,7 @@ async function loadList() {
   const d = await api('/api/contacts?filter=' + state.filter + '&canal=' + state.canal + '&acc=' + encodeURIComponent(state.canal === 'instagram' ? state.acc : '') + '&q=' + encodeURIComponent(state.q));
   const el = $('#items'); if (!el) return;
   el.innerHTML = d.contacts.length ? d.contacts.map((c) => `<div class="item ${c.id === state.contactId ? 'on' : ''}" data-id="${esc(c.id)}">
-    <div class="row"><span class="u grow">${esc(isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta')))}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
+    <div class="row"><span class="u grow">${esc(isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta')))}${payChip(c.last_pay)}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
     <div class="row" style="gap:5px;margin:3px 0">${isWa(c) ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">escribe a ${esc(acct(c.account_username))}</span>`}${c.other_account ? `<span class="chip both" title="También tiene chat con ${esc(acctName(c.other_account))}">Dos cuentas · reciente: ${esc(acctName((c.other_last_msg_at || 0) > (c.last_msg_at || 0) ? c.other_account : c.account_username))}</span>` : ''}${c.tag ? `<span class="chip ${c.tag}">${TAGS[c.tag] || c.tag}</span>` : ''}</div>
     <div class="t">${esc(c.last_text || '')}</div>${c.waiting_since ? `<div class="wait">Esperando respuesta hace ${ago(c.waiting_since)}</div>` : ''}</div>`).join('') : '<div class="empty">No hay conversaciones aquí</div>';
   el.querySelectorAll('.item').forEach((i) => i.onclick = () => { state.contactId = i.dataset.id; el.querySelectorAll('.item').forEach((x) => x.classList.toggle('on', x === i)); openChat(i.dataset.id, true); });
@@ -282,7 +284,7 @@ async function openChat(id, force) {
     ${(d.twins || []).length ? (() => { const t = d.twins[0]; const recent = (t.last_msg_at || 0) > (c.last_msg_at || 0) ? t.account_username : c.account_username;
       return `<div class="twin"><div><b>Esta clienta tiene chat con las dos cuentas.</b><br>Conversación más reciente: <b>${esc(acctName(recent))}</b>${recent === t.account_username ? ' (' + esc(ago(t.last_msg_at)) + ')' : ' (esta)'}</div><button class="sec" id="b-twin" data-id="${esc(t.id)}">Ver chat en ${esc(acctName(t.account_username))}</button></div>`; })() : ''}</div>
     <div class="msgs" id="msgs">${d.messages.map((m) => msgHtml(m)).join('')}</div>
-    <div class="actions"><button class="sec" id="b-offer">Ofrecer pedido</button><button class="sec" id="b-order">Registrar compra</button><button class="sec" id="b-pick">Cliente retira</button><button class="sec" id="b-tr">Mandar datos de transferencia</button>
+    <div class="actions"><button class="sec" id="b-offer">Ofrecer pedido</button><button class="sec" id="b-order">Registrar compra</button><button class="sec" id="b-pick">Cliente retira</button><button class="sec" id="b-tr">Mandar datos de transferencia</button><button class="sec" id="b-mp">Mandar link de Mercado Pago</button>
     <select id="b-tag" style="width:auto"><option value="">Etiqueta…</option>${Object.entries(TAGS).map(([k, l]) => `<option value="${k}" ${c.tag === k ? 'selected' : ''}>${l}</option>`).join('')}<option value="">Quitar etiqueta</option></select></div>
     ${c.last_in_at && Date.now() - c.last_in_at > 24 * 3600e3
       ? `<div class="wsp-reply"><a class="btn-ig" href="https://ig.me/m/${esc(c.username || '')}" target="_blank" rel="noopener">Responder en Instagram</a><span class="small mute">Pasaron más de 24 horas desde su último mensaje (${esc(ago(c.last_in_at))}). Instagram no deja responder desde el sistema después de 24 horas: respóndele en la app de Instagram, entrando como ${esc(acct(c.account_username))}. Cuando vuelva a escribir, se puede responder aquí otra vez.</span></div>`
@@ -300,6 +302,23 @@ async function openChat(id, force) {
   $('#b-offer').onclick = () => orderModal(id, 'offer');
   $('#b-order').onclick = () => orderModal(id, 'order');
   $('#b-pick').onclick = () => pickupModal({ contact_id: id, name: who });
+  $('#b-mp').onclick = () => {
+    const o = d.orders.find((x) => ['ofrecido', 'no_pagado'].includes(x.status));
+    modal(`<h2>Link de pago de Mercado Pago</h2><p class="small mute">Se crea el link y se le manda a ${esc(who)}. Cuando pague, te llega un aviso.</p>
+      <label>Qué está comprando</label><input id="mpt" value="${esc(o ? o.items : '')}" placeholder="Ej: Vestido negro talla M">
+      <label>Monto (sin puntos)</label><input id="mpa" inputmode="numeric" value="${o ? esc(String(o.total)) : ''}" placeholder="Ej: 19990">
+      <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="mpf" style="width:auto" checked> Sumar 5% de comisión por pago con tarjeta</label>
+      <p class="small mute" id="mpv"></p><div class="row"><button class="sec grow" id="cx">Cancelar</button><button class="grow" id="ok">Mandar link</button></div>`, (w) => {
+      const upd = () => { const a = Number(String($('#mpa', w).value).replace(/[^0-9]/g, '')) || 0; $('#mpv', w).textContent = a ? 'La clienta paga: ' + money($('#mpf', w).checked ? Math.round(a * 1.05) : a) : ''; };
+      $('#mpa', w).oninput = upd; $('#mpf', w).onchange = upd; upd();
+      $('#cx', w).onclick = () => w.remove();
+      $('#ok', w).onclick = async () => {
+        $('#ok', w).disabled = true;
+        try { const r = await api('/api/contacts/' + encodeURIComponent(id) + '/mp-link', { title: $('#mpt', w).value, amount: $('#mpa', w).value, card_fee: $('#mpf', w).checked, order_id: o ? o.id : '' }); w.remove(); toast('Link enviado por ' + money(r.total)); openChat(id, true); loadList(); }
+        catch (e) { toast(e.message); $('#ok', w).disabled = false; }
+      };
+    });
+  };
   $('#b-tr').onclick = async () => {
     if (!window.confirm('¿Mandarle a ' + who + ' los datos de transferencia ahora?')) return;
     $('#b-tr').disabled = true;
@@ -313,6 +332,24 @@ function msgHtml(m, wa) {
   const by = m.direction === 'out' ? (m.sent_by === 'auto' ? 'Automático' : m.sent_by === 'app' ? (wa ? 'Desde WhatsApp' : 'Desde la app de Instagram') : (m.user_name || '')) : '';
   return `<div class="m ${m.direction} ${m.sent_by === 'auto' ? 'auto' : ''}">${att}${esc(att && /^\[/.test(m.text) ? '' : m.text)}<div class="meta">${hm(m.ts)}${by ? ' · ' + esc(by) : ''}${m.response_secs != null ? ' · respondió en ' + dur(m.response_secs) : ''}</div></div>`;
 }
+// Aviso de pago al lado del nombre
+function payChip(lp) {
+  if (!lp) return '';
+  const [k, st] = String(lp).split('|');
+  if (st === 'no_llego') return ' <span class="chip problema">Pago no llegó</span>';
+  if (k === 'mercadopago') return ' <span class="chip paid">💰 Pagó · Mercado Pago</span>';
+  return st === 'confirmado' ? ' <span class="chip paid">💰 Pagó · transferencia</span>' : ' <span class="chip pending">🧾 Mandó comprobante · revisar</span>';
+}
+function payCard(d) {
+  const ps = d.payments || []; if (!ps.length) return '';
+  return `<div class="card blk" style="border-color:#2e9e5b"><h2>Pagos</h2>${ps.map((p) => {
+    const when = dt(p.ts); const by = (d.twins || []).length && p.account_username ? ' · por ' + esc(acct(p.account_username)) : '';
+    if (p.kind === 'mercadopago') return `<div class="ord"><b style="color:#2e7d4f">Pagó con link de Mercado Pago${p.amount ? ' · ' + money(p.amount) : ''}</b><div class="small">N° de operación: <b>${esc(p.ref || p.id)}</b> · aprobado por Mercado Pago</div><div class="small mute">${when}${by}</div></div>`;
+    const st = p.status === 'confirmado' ? '<span style="color:#2e7d4f"><b>Confirmado: el pago llegó</b></span>' : p.status === 'no_llego' ? '<span style="color:var(--red)"><b>Marcado: el pago no llegó</b></span>' : '<b>Por revisar en el banco</b>';
+    return `<div class="ord"><b>Pagó con transferencia${p.amount ? ' · ' + money(p.amount) : ''}</b><div class="small">${st}</div>${p.proof ? `<a href="${esc(p.proof)}" target="_blank" rel="noopener"><img src="${esc(p.proof)}" alt="comprobante" style="max-width:100%;border-radius:8px;margin:6px 0"></a>` : ''}<div class="small mute">Comprobante recibido ${when}${by}</div>
+      ${p.status === 'por_revisar' ? `<div class="row" style="gap:6px;margin-top:6px"><button class="green" data-pok="${esc(p.id)}">Sí llegó</button><button class="sec" data-pno="${esc(p.id)}">No llegó</button></div>` : ''}</div>`;
+  }).join('')}</div>`;
+}
 function renderSide(d) {
   const s = $('#side'); if (!s) return;
   const st = { ofrecido: 'Ofrecido, esperando respuesta', no_pagado: 'No pagado', por_revisar: 'Pago por revisar', pagado: 'Pagado', rechazado: 'No quiso' };
@@ -321,10 +358,17 @@ function renderSide(d) {
     ${f ? `<div class="small" style="margin-top:8px;white-space:pre-wrap">${esc(fichaTexto(f))}</div>` : '<p class="small mute">Todavía no tiene ficha con datos de envío.</p>'}
     ${falt.length ? `<div class="warn" style="margin-top:6px">Para el preingreso falta: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green);font-weight:700;margin-top:6px">Datos listos para preingreso</div>'}
     <div class="row" style="gap:6px;margin-top:8px">${f ? '<button class="sec" id="fcopy">Copiar ficha</button>' : ''}<button class="sec" id="fedit">${f ? 'Editar' : 'Crear ficha'}</button></div></div>`+`
+    ${payCard(d)}
     ${d.openCase ? `<div class="card blk" style="border-color:var(--red)"><h2 style="color:var(--red)">Caso abierto</h2><div class="small">${esc(d.openCase.summary || '')}</div><p></p><button class="sec" id="gocase">Ver caso</button></div>` : ''}
     <div class="card blk"><h2>Pedidos</h2>${d.orders.length ? d.orders.map((o) => `<div class="ord"><b>${esc(o.items)}</b>${(d.twins || []).length && o.account_username ? `<div class="small mute">por ${esc(acctName(o.account_username))}</div>` : ''}<div class="row small"><span class="grow">${money(o.total)}</span><span class="chip">${st[o.status] || o.status}</span></div></div>`).join('') : '<div class="mute small">Sin pedidos</div>'}</div>`;
   if ($('#fcopy')) $('#fcopy').onclick = () => copy(fichaTexto(f));
   $('#fedit').onclick = () => clientModal(f || Object.assign({ usuario: d.contact.username || '', nombre: d.contact.name || '', red: isWa(d.contact) ? 'WhatsApp' : 'Instagram', telefono: isWa(d.contact) ? waNum(d.contact) : '' }, datosDesdeMensajes(d.messages)), () => openChat(d.contact.id, true));
+  document.querySelectorAll('[data-pok],[data-pno]').forEach((b) => b.onclick = async () => {
+    const no = !!b.dataset.pno; const pid = b.dataset.pok || b.dataset.pno;
+    const amount = no ? '' : window.prompt('¿Cuánto llegó? (opcional, sin puntos)', '');
+    if (amount === null) return;
+    await api('/api/payments/' + encodeURIComponent(pid) + '/confirm', { no, amount }); toast(no ? 'Marcado: el pago no llegó' : 'Pago confirmado'); openChat(d.contact.id, true); loadList();
+  });
   if ($('#gocase')) $('#gocase').onclick = () => { state.caseId = d.openCase.id; state.view = 'problemas'; location.hash = 'problemas'; render(); };
 }
 function orderModal(id, kind) {
@@ -674,6 +718,7 @@ async function viewSettings() {
       <label class="row" style="gap:8px;margin:6px 0"><input type="checkbox" id="wlon" style="width:auto" ${s.welcome_on ? 'checked' : ''}> <b>Activadas</b> <span class="small mute">(la de «problema» funciona siempre, como antes)</span></label>
       ${(s.replies || []).map((r) => `<div style="margin-top:14px"><b>${esc(r.title)}</b><div class="small mute">${esc(r.hint)}</div><textarea class="rpl" data-k="${esc(r.key)}" rows="4" placeholder="Escribe aquí la respuesta…">${esc(r.text || '')}</textarea></div>`).join('')}
       <div class="row" style="margin-top:10px"><span>Considerar conversación nueva después de</span><input id="wlgap" type="number" min="1" max="168" style="width:90px" value="${esc(s.welcome_gap_h || '12')}"><span>horas sin hablar</span><span class="grow"></span><button class="sec" id="opn">Ver cómo empiezan las conversaciones</button><button id="svwl">Guardar respuestas</button></div></div>
+    <div class="card" style="margin-bottom:14px"><h2>Mercado Pago</h2>${s.mp_set ? '<p style="color:var(--green)"><b>Conectado.</b> En cada chat está el botón «Mandar link de Mercado Pago».</p>' : '<p style="color:var(--red)"><b>No conectado.</b> Falta guardar la clave de Mercado Pago (MP_ACCESS_TOKEN) en Cloudflare.</p>'}</div>
     <div class="card" style="margin-bottom:14px"><h2>Datos de transferencia</h2><p class="small mute">Se mandan solos cuando la clienta elige «Transferencia».</p><textarea id="tr" rows="6" placeholder="Nombre, RUT, banco, tipo y número de cuenta, correo">${esc(s.transfer_text)}</textarea><p></p><button id="svtr">Guardar</button></div>
     <div class="card" style="margin-bottom:14px"><h2>Meta de respuesta</h2><p class="small mute">Si una clienta espera más que esto, al trabajador le aparece un aviso amarillo; al triple, rojo y te llega una alerta a ti.</p><div class="row"><input id="gm" type="number" min="1" max="240" style="width:110px" value="${esc(s.goal_min)}"><span>minutos</span><button id="svgm">Guardar</button></div></div>
     <div class="card"><h2>Usuarios</h2><table><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr>${u.users.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.username)}</td><td>${x.role === 'admin' ? 'Administradora' : 'Equipo (menú limitado)'}</td><td>${x.active ? 'Activo' : 'Desactivado'}</td><td><button class="ghost" data-pw="${x.id}">Cambiar clave</button>${x.id !== state.me.id ? `<button class="ghost" data-tg="${x.id}">${x.active ? 'Desactivar' : 'Activar'}</button>` : ''}</td></tr>`).join('')}</table>

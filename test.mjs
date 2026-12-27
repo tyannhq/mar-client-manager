@@ -311,3 +311,39 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(r.s === 200 && out.length === 1 && out[0].includes('comprobante'), 'botón manda los datos de transferencia');
   globalThis.fetch = prev;
 }
+// ---- Mercado Pago ----
+{
+  const prev = globalThis.fetch; const out = []; let prefBody = null;
+  ok((await call('/api/contacts/trf1/mp-link', { amount: '10000' })).s === 409, 'sin clave de Mercado Pago avisa que falta conectarlo');
+  env.MP_ACCESS_TOKEN = 'mp-prueba';
+  globalThis.fetch = async (url, o = {}) => { const u = String(url);
+    if (u.includes('/checkout/preferences')) { prefBody = JSON.parse(o.body); return new Response(JSON.stringify({ id: 'pref1', init_point: 'https://mpago.la/abc' }), { status: 201 }); }
+    if (u.includes('/v1/payments/555')) return new Response(JSON.stringify({ id: 555, status: 'approved', transaction_amount: 10500, external_reference: 'c:trf1' }), { status: 200 });
+    if (o.method === 'POST' && u.includes('/messages')) { out.push(o.body); return new Response(JSON.stringify({ message_id: 'mp' + out.length }), { status: 200 }); }
+    return new Response(JSON.stringify({ access_token: 'p' }), { status: 200 }); };
+  const r = (await call('/api/contacts/trf1/mp-link', { amount: '10.000', title: 'Vestido', card_fee: true })).d;
+  ok(r.total === 10500 && prefBody.items[0].unit_price === 10500 && prefBody.external_reference === 'c:trf1' && out[0].includes('https://mpago.la/abc') && out[0].includes('5%'), 'crea el link de Mercado Pago con 5% y se lo manda');
+  const hook = JSON.stringify({ type: 'payment', data: { id: '555' } });
+  await call('/mp-webhook', hook);
+  await call('/mp-webhook', hook);
+  const al = db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE text LIKE 'Pago aprobado por Mercado Pago%'").get().n;
+  ok(al === 1 && (await call('/api/contacts/trf1')).d.contact.tag === 'pago', 'pago aprobado: avisa una sola vez y marca a la clienta como pagó');
+  delete env.MP_ACCESS_TOKEN; globalThis.fetch = prev;
+}
+// ---- comprobante de transferencia después de mandar los datos ----
+{
+  const prev = globalThis.fetch;
+  globalThis.fetch = async (url, o = {}) => { if (o.method === 'POST' && String(url).includes('/messages')) return new Response(JSON.stringify({ message_id: 'x' + Math.random() }), { status: 200 }); return new Response(JSON.stringify({ access_token: 'p' }), { status: 200 }); };
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_in_at, last_msg_at, platform, hist_tried) VALUES ('trf2', '17841', 'juanita.transf', ?, ?, 'instagram', 1)").run(Date.now(), Date.now());
+  await call('/api/contacts/trf2/transfer', {});
+  const sign = (b) => 'sha256=' + crypto.createHmac('sha256', 'secreto').update(b).digest('hex');
+  const b = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id: 'trf2' }, recipient: { id: '17841' }, timestamp: Date.now(), message: { mid: 'comp1', attachments: [{ type: 'image', payload: { url: 'https://img/comp.jpg' } }] } }] }] });
+  await call('/webhook', b, { 'x-hub-signature-256': sign(b) });
+  const d = (await call('/api/contacts/trf2')).d;
+  ok(d.payments.length === 1 && d.payments[0].kind === 'transferencia' && d.payments[0].proof === 'https://img/comp.jpg', 'comprobante queda en Pagos con la foto');
+  const l = (await call('/api/contacts?q=juanita.transf')).d.contacts[0];
+  ok(l.last_pay === 'transferencia|por_revisar', 'la lista muestra «Mandó comprobante» al lado del nombre');
+  await call('/api/payments/' + encodeURIComponent(d.payments[0].id) + '/confirm', { amount: '15990' });
+  ok((await call('/api/contacts/trf2')).d.payments[0].status === 'confirmado', 'Sí llegó: queda confirmado');
+  globalThis.fetch = prev;
+}
