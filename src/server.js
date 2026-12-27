@@ -1017,6 +1017,19 @@ async function api(req, env, ctx, url) {
     catch (e) { return bad(/2534022|outside of allowed window|window/i.test(e.message) ? WINDOW_MSG : 'Instagram no aceptó el mensaje: ' + e.message); }
     return json({ ok: true });
   }
+  const mTr = path.match(/^\/api\/contacts\/([^/]+)\/transfer$/);
+  if (mTr && method === 'POST') {
+    // Manda los datos de transferencia guardados en Ajustes, con un botón
+    const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mTr[1]).first();
+    if (!c) return bad('No existe', 404);
+    if (isWa(c)) return bad(WA_ONLY_APP, 403);
+    if (c.last_in_at && now() - c.last_in_at > 24 * 3600e3) return bad(WINDOW_MSG, 409);
+    const text = (await getSetting(env, 'transfer_text', DEFAULT_TRANSFER)) + '\n\nCuando transfieras, mándame el comprobante por aquí 💕';
+    try { await sendInstagram(env, c, { text }, me.id); }
+    catch (e) { return bad(/2534022|outside of allowed window|window/i.test(e.message) ? WINDOW_MSG : 'Instagram no aceptó el mensaje: ' + e.message); }
+    await env.DB.prepare("UPDATE contacts SET tag = 'compra' WHERE id = ? AND (tag IS NULL OR tag IN ('pregunta'))").bind(c.id).run();
+    return json({ ok: true });
+  }
   const mTag = path.match(/^\/api\/contacts\/([^/]+)\/tag$/);
   if (mTag && method === 'POST') {
     const tag = ['pregunta', 'compra', 'pago', 'problema', 'mayorista', ''].includes(body.tag) ? body.tag : '';

@@ -282,7 +282,7 @@ async function openChat(id, force) {
     ${(d.twins || []).length ? (() => { const t = d.twins[0]; const recent = (t.last_msg_at || 0) > (c.last_msg_at || 0) ? t.account_username : c.account_username;
       return `<div class="twin"><div><b>Esta clienta tiene chat con las dos cuentas.</b><br>Conversación más reciente: <b>${esc(acctName(recent))}</b>${recent === t.account_username ? ' (' + esc(ago(t.last_msg_at)) + ')' : ' (esta)'}</div><button class="sec" id="b-twin" data-id="${esc(t.id)}">Ver chat en ${esc(acctName(t.account_username))}</button></div>`; })() : ''}</div>
     <div class="msgs" id="msgs">${d.messages.map((m) => msgHtml(m)).join('')}</div>
-    <div class="actions"><button class="sec" id="b-offer">Ofrecer pedido</button><button class="sec" id="b-order">Registrar compra</button><button class="sec" id="b-pick">Cliente retira</button>
+    <div class="actions"><button class="sec" id="b-offer">Ofrecer pedido</button><button class="sec" id="b-order">Registrar compra</button><button class="sec" id="b-pick">Cliente retira</button><button class="sec" id="b-tr">Mandar datos de transferencia</button>
     <select id="b-tag" style="width:auto"><option value="">Etiqueta…</option>${Object.entries(TAGS).map(([k, l]) => `<option value="${k}" ${c.tag === k ? 'selected' : ''}>${l}</option>`).join('')}<option value="">Quitar etiqueta</option></select></div>
     ${c.last_in_at && Date.now() - c.last_in_at > 24 * 3600e3
       ? `<div class="wsp-reply"><a class="btn-ig" href="https://ig.me/m/${esc(c.username || '')}" target="_blank" rel="noopener">Responder en Instagram</a><span class="small mute">Pasaron más de 24 horas desde su último mensaje (${esc(ago(c.last_in_at))}). Instagram no deja responder desde el sistema después de 24 horas: respóndele en la app de Instagram, entrando como ${esc(acct(c.account_username))}. Cuando vuelva a escribir, se puede responder aquí otra vez.</span></div>`
@@ -300,6 +300,12 @@ async function openChat(id, force) {
   $('#b-offer').onclick = () => orderModal(id, 'offer');
   $('#b-order').onclick = () => orderModal(id, 'order');
   $('#b-pick').onclick = () => pickupModal({ contact_id: id, name: who });
+  $('#b-tr').onclick = async () => {
+    if (!window.confirm('¿Mandarle a ' + who + ' los datos de transferencia ahora?')) return;
+    $('#b-tr').disabled = true;
+    try { await api('/api/contacts/' + encodeURIComponent(id) + '/transfer', {}); toast('Datos de transferencia enviados'); await openChat(id, true); loadList(); }
+    catch (e) { toast(e.message); if ($('#b-tr')) $('#b-tr').disabled = false; }
+  };
   renderSide(d);
 }
 function msgHtml(m, wa) {

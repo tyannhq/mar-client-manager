@@ -302,3 +302,12 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(out.length === 2 && out[1].includes('de nuevo'), 'si ya habló con la otra cuenta, no la trata como clienta nueva');
   globalThis.fetch = prev;
 }
+// ---- botón: mandar datos de transferencia ----
+{
+  const prev = globalThis.fetch; const out = [];
+  globalThis.fetch = async (url, o = {}) => { if (o.method === 'POST' && String(url).includes('/messages')) { out.push(o.body); return new Response(JSON.stringify({ message_id: 'tr' + out.length }), { status: 200 }); } return new Response(JSON.stringify({ access_token: 'p' }), { status: 200 }); };
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_in_at, last_msg_at, platform) VALUES ('trf1', '17841', 'paga', ?, ?, 'instagram')").run(Date.now(), Date.now());
+  const r = await call('/api/contacts/trf1/transfer', {});
+  ok(r.s === 200 && out.length === 1 && out[0].includes('comprobante'), 'botón manda los datos de transferencia');
+  globalThis.fetch = prev;
+}
