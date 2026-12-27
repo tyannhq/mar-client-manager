@@ -1291,7 +1291,16 @@ async function api(req, env, ctx, url) {
       await probe(who + ' · cuenta de Instagram', GRAPH + '/' + acc.id + '?fields=id,username,name', tk);
       await probe(who + ' · chats (Facebook)', GRAPH + '/' + acc.id + '/conversations?platform=instagram&fields=id,updated_time&limit=5', tk);
       await probe(who + ' · chats (Instagram)', 'https://graph.instagram.com/v23.0/' + acc.id + '/conversations?platform=instagram&fields=id,updated_time&limit=5', tk);
-      await probe(who + ' · páginas', GRAPH + '/me/accounts?fields=id,name,instagram_business_account&limit=10', tk);
+      await probe(who + ' · páginas', GRAPH + '/me/accounts?fields=id,name,tasks,instagram_business_account&limit=10', tk);
+      if (acc.page_id) {
+        let ptk = null;
+        try { ptk = (await igFetch('/' + acc.page_id + '?fields=access_token', tk)).access_token; } catch (e) { out.push({ label: who + ' · token de la página', status: 0, body: shortErr(e) }); }
+        if (ptk) {
+          await probe(who + ' · chats por la página', GRAPH + '/' + acc.page_id + '/conversations?platform=instagram&fields=id,updated_time&limit=3', ptk);
+          await probe(who + ' · apps suscritas a la página', GRAPH + '/' + acc.page_id + '/subscribed_apps', ptk);
+          await probe(who + ' · cuenta unida a la página', GRAPH + '/' + acc.page_id + '?fields=name,instagram_business_account,connected_instagram_account', ptk);
+        }
+      }
     }
     return json({ ok: true, out });
   }
