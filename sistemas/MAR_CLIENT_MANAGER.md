@@ -86,3 +86,4 @@ Bandeja de mensajes y ventas de Fashion Store by Mar.
 - Los envíos ahora salen por la página de Facebook unida a cada cuenta (lo que pide Meta con el inicio de sesión de Facebook), y si falla, directo por la cuenta de Instagram.
 - Respuestas automáticas por tipo (Ajustes → «Respuestas automáticas»): clienta nueva, clienta actual, problema, ¿cuándo llega mi pedido?, talla o stock, cómo comprar o pagar. Se manda una sola respuesta al empezar la conversación; vacío = no se manda. Varias versiones separadas por «---» (se elige una al azar) y {nombre}.
 - Botón «Ver cómo empiezan las conversaciones»: muestra por día el primer mensaje de cada clienta y su tipo, con un botón para copiar los mensajes sin nombres.
+- Se cargaron las respuestas que eligió Mar para los 6 casos y quedaron activadas (se cargan una sola vez; después se cambian en Ajustes).

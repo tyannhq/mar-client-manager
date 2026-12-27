@@ -11,7 +11,7 @@ globalThis.fetch = async (url, opts={}) => { sent.push({url:String(url), body: o
   if (String(url).includes('/me/messages')) return new Response(JSON.stringify({message_id:'m'+sent.length}),{status:200});
   if (String(url).includes('fields=name,username')) return new Response(JSON.stringify({username:'verito.rose',name:'Verónica'}),{status:200});
   return new Response('{}',{status:200}); };
-const env = { DB: D1, IG_APP_SECRET:'secreto', VERIFY_TOKEN:'vt' };
+const env = { DB: D1, IG_APP_SECRET:'secreto', VERIFY_TOKEN:'vt', NO_SEED:true };
 const ctx = { w:[], waitUntil(p){this.w.push(p)} };
 let cookie='';
 async function call(path, body, extra={}) { const r = await W.fetch(new Request('https://mcm.test'+path, body===undefined?{headers:{cookie}}:{method:'POST',headers:{cookie,'content-type':'application/json',...extra},body:typeof body==='string'?body:JSON.stringify(body)}), env, ctx);
@@ -191,4 +191,13 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(op.total >= 5 && op.counts.talla >= 1 && op.counts.pedido >= 1 && op.list.some((x) => x.text.includes('talla M')), 'muestra cómo empiezan las conversaciones: ' + JSON.stringify(op.counts));
   await call('/api/settings', { welcome_on: false });
   globalThis.fetch = prev;
+}
+// ---- carga inicial de las respuestas elegidas por Mar ----
+{
+  db.prepare("DELETE FROM settings WHERE key IN ('replies_seed','reply_nueva','reply_problema','welcome_on')").run();
+  env.NO_SEED = false; globalThis.__schemaOk = false;
+  const st = (await call('/api/settings')).d;
+  ok(st.welcome_on === true && st.replies.find((r) => r.key === 'nueva').text.includes('Bienvenida a nuestra comunidad') && st.replies.find((r) => r.key === 'pedido').text.includes('seguimiento'), 'carga las respuestas de Mar y las deja activadas');
+  await call('/api/settings', { replies: { nueva: 'cambiado' } }); globalThis.__schemaOk = false;
+  ok((await call('/api/settings')).d.replies.find((r) => r.key === 'nueva').text === 'cambiado', 'no pisa los cambios hechos después en Ajustes');
 }

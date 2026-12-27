@@ -125,6 +125,12 @@ async function ensureSchema(env) {
   if (globalThis.__schemaOk) return;
   await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
   for (const m of MIGRATIONS) { try { await env.DB.prepare(m).run(); } catch (e) { /* ya aplicada */ } }
+  // Carga una sola vez las respuestas automáticas elegidas por Mar y las deja activadas
+  const seeded = await env.DB.prepare("SELECT value FROM settings WHERE key = 'replies_seed'").first();
+  if (!seeded && !env.NO_SEED) {
+    const put = (k, v) => env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(k, v);
+    await env.DB.batch([...Object.entries(REPLY_SEED).map(([k, v]) => put('reply_' + k, v)), put('welcome_on', '1'), put('replies_seed', 'v1')]);
+  }
   globalThis.__schemaOk = true;
 }
 
@@ -432,6 +438,15 @@ const REPLY_TYPES = [
   { key: 'talla', title: 'Pregunta por talla o stock', hint: '«¿Tienen talla M?», «¿queda en negro?»' },
   { key: 'comprar', title: 'Cómo comprar o pagar', hint: '«¿Cómo compro?», «¿aceptan tarjeta?», «¿cuánto cuesta?» (sin precios en la respuesta).' },
 ];
+// Textos que eligió Mar (27/12/2026). Se cargan una vez en la base; después se cambian en Ajustes.
+const REPLY_SEED = {
+  nueva: '¡Hola{nombre}! 💕 Bienvenida a nuestra comunidad. Cuéntame, ¿cómo podemos ayudarte?',
+  actual: '¡Hola de nuevo{nombre}! 💕 Qué rico saber de ti. Cuéntame, ¿cómo te puedo ayudar?',
+  problema: 'Hola{nombre} 💕 Lamento mucho lo que pasó. Ya estamos revisando tu caso y te damos una solución lo antes posible.',
+  pedido: '¡Hola{nombre}! 💕 ¿Por casualidad revisaste el seguimiento en la web de la empresa de envíos? Si no sabes cómo hacerlo, te puedo ayudar a revisar el estado.',
+  talla: '¡Hola{nombre}! 💕 Déjame revisar si queda en tu talla y te cuento al tiro.',
+  comprar: '¡Hola{nombre}! 😊 ¿Qué prenda te gustó? Mándame foto o el nombre y te ayudo a hacer tu pedido 💕',
+};
 const PEDIDO_RE = /(cu[aá]ndo (me )?llega|mi pedido|mi compra|mi env[ií]o|el env[ií]o|despach|ya (lo|la|los|las) enviaron|n[uú]mero de (pedido|orden|seguimiento))/i;
 const TALLA_RE = /(talla|tallas|stock|queda[ns]?\b|disponible|tienen (el|la|en|otro|otra)|en (negro|blanco|rojo|azul|beige|rosado|verde|gris|caf[eé])|medidas)/i;
 const COMPRA_RE = /(c[oó]mo (compro|comprar|pago|pagar|hago (el|un) pedido)|transferencia|tarjeta|m[eé]todos? de pago|precio|cu[aá]nto (vale|cuesta|sale)|valor|lo quiero|la quiero|quiero comprar)/i;
