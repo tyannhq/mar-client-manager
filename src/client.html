@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MAR CLIENT MANAGER</title>
+<title>APIMar</title>
 <style>
 :root{--bg:#faf7f5;--card:#fff;--ink:#2b2226;--mute:#8a7f84;--line:#eee5e8;--rose:#c2547a;--rose2:#f8e4ec;--green:#2f8f5b;--green2:#e3f4ea;--amber:#b7791f;--amber2:#fdf1dc;--red:#c0392b;--red2:#fbe3e0;--blue:#3867d6;--blue2:#e6edfb}
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
@@ -150,7 +150,7 @@ function renderSetup() {
   };
 }
 function renderLogin() {
-  $('#root').innerHTML = `<div class="login card"><h1>MAR CLIENT MANAGER</h1>
+  $('#root').innerHTML = `<div class="login card"><h1>APIMar</h1>
   <label>Usuario</label><input id="u" autocomplete="username"><label>Contraseña</label><input id="p" type="password" autocomplete="current-password">
   <p></p><button id="go" style="width:100%">Entrar</button><p id="err" class="small" style="color:var(--red)"></p></div>`;
   const go = async () => { try { await api('/api/login', { username: $('#u').value, password: $('#p').value }); start(); } catch (e) { $('#err').textContent = e.message; } };
@@ -162,7 +162,7 @@ function render() {
   const admin = state.me.role === 'admin';
   const links = [['inicio', 'Mi día'], ['bandeja', 'Bandeja'], ['clientas', 'Clientas'], ['pedidos', 'Pedidos'], ['problemas', 'Problemas'], ['retiros', 'Retiros'], ['devoluciones', 'Devoluciones']];
   if (admin) links.push(['equipo', 'Panel del equipo'], ['alertas', 'Alertas'], ['ajustes', 'Ajustes']);
-  $('#root').innerHTML = `<div class="app"><nav><div class="brand">MAR CLIENT MANAGER</div>
+  $('#root').innerHTML = `<div class="app"><nav><div class="brand">APIMar</div>
     ${links.map(([k, l]) => `<a href="#${k}" data-v="${k}" class="${state.view === k ? 'on' : ''}">${l}<span id="b-${k}"></span></a>`).join('')}
     <div class="sp"></div><div class="who">${esc(state.me.name)} · ${admin ? 'Administradora' : 'Equipo'}</div><a href="#" id="out">Cerrar sesión</a></nav><main id="main"></main></div>`;
   document.querySelectorAll('nav a[data-v]').forEach((a) => a.onclick = (e) => { e.preventDefault(); state.view = a.dataset.v; location.hash = state.view; render(); });
@@ -185,8 +185,8 @@ function go(link) { const [v, id] = String(link || '').split(':'); if (!v) retur
 function banner(a) { const d = document.createElement('div'); d.className = 'banner'; d.textContent = '⏰ ' + a.text; d.onclick = () => { d.remove(); go(a.link); }; document.body.appendChild(d); setTimeout(() => d.remove(), 9000); }
 async function checkAvisos(d) {
   const ids = d.avisos.map((a) => a.id);
-  if (seenAvisos) { const nuevos = d.avisos.filter((a) => !seenAvisos.includes(a.id)); if (nuevos.length) { beep(); banner(nuevos[0]); if (window.Notification && Notification.permission === 'granted' && document.visibilityState !== 'visible') { try { new Notification('MAR CLIENT MANAGER', { body: nuevos[0].text }); } catch (e) {} } } }
-  seenAvisos = ids; document.title = (d.avisos.length ? '(' + d.avisos.length + ') ' : '') + 'MAR CLIENT MANAGER';
+  if (seenAvisos) { const nuevos = d.avisos.filter((a) => !seenAvisos.includes(a.id)); if (nuevos.length) { beep(); banner(nuevos[0]); if (window.Notification && Notification.permission === 'granted' && document.visibilityState !== 'visible') { try { new Notification('APIMar', { body: nuevos[0].text }); } catch (e) {} } } }
+  seenAvisos = ids; document.title = (d.avisos.length ? '(' + d.avisos.length + ') ' : '') + 'APIMar';
   const b = $('#b-inicio'); if (b) b.innerHTML = d.avisos.length ? `<span class="badge">${d.avisos.length}</span>` : '';
 }
 // revisa avisos aunque la persona esté en otra pantalla
