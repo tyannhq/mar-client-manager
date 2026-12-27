@@ -77,3 +77,4 @@ Bandeja de mensajes y ventas de Fashion Store by Mar.
 - Las dos cuentas se conectaron en Ajustes → «Conectar cuenta de Instagram».
 - El nombre visible del sistema ahora es «APIMar». La dirección (mar-client-manager.pages.dev), el webhook y el nombre de la app en Meta no cambiaron.
 - Falta: confirmar que entren los mensajes de las dos cuentas y definir qué debe responder el bot.
+- Los mensajes directos no llegaban porque la conexión no incluía las páginas de Facebook. Se agregó a la app el caso de uso «Administra todo en tu página» y se creó la configuración «APIMar mensajes» (1690057539487225: usuario del sistema; activos Páginas e Instagram obligatorios; permisos instagram_basic, instagram_manage_messages, instagram_manage_comments, pages_show_list, pages_manage_metadata, pages_read_engagement, business_management). El sistema ahora usa esa configuración.

@@ -8,7 +8,7 @@
 //   VERIFY_TOKEN  -> palabra para verificar el webhook (texto)
 
 const IGID = (env) => env.META_APP_ID || env.IG_APP_ID || '2684485408692021';
-const CONFIG = (env) => env.IG_CONFIG_ID || '1671501650490370';
+const CONFIG = (env) => env.IG_CONFIG_ID || '1690057539487225';
 const SECRET = (env) => env.META_APP_SECRET || env.IG_APP_SECRET || '';
 const GRAPH = 'https://graph.facebook.com/v26.0';
 const TZ = 'America/Santiago';

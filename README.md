@@ -18,7 +18,7 @@ Sistema propio de Fashion Store by Mar: bandeja de Instagram, clientas (libreto)
 
 ## Meta
 - App "MAR CLIENT MANAGER", ID 2684485408692021, portafolio "FashionStore USA by Mar".
-- Instagram API con inicio de sesión unificado; configuración 1671501650490370; redirección `/oauth/callback`.
+- Instagram API con inicio de sesión unificado; configuración 1690057539487225; redirección `/oauth/callback`.
 - Webhook `/webhook` suscrito a `messages` y `messaging_postbacks`. La palabra de verificación se calcula desde el secreto (se ve en Ajustes).
 - Ajustes → «Revisar avisos de mensajes nuevos» suscribe cada cuenta y su página, y muestra el último aviso recibido.
 - WhatsApp (solo lectura) llega por el mismo `/webhook`: campos `messages` y `smb_message_echoes` del objeto `whatsapp_business_account`.
