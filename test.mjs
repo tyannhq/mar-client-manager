@@ -397,3 +397,36 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   d = (await call('/export/ventas?key=' + key)).d;
   ok(!d.rows.find((x) => x.id === 'o:o-ab9') && d.anulados.includes('o:o-ab9'), 'pedido anulado sale de la planilla y queda en la lista de anulados');
 }
+// ---- transferencias verificadas en Mercado Pago ----
+{
+  env.MP_ACCESS_TOKEN = 'mp-prueba'; const prev = globalThis.fetch;
+  let mpList = [{ id: 111, payment_type_id: 'bank_transfer', status: 'approved', transaction_amount: 5000, date_created: new Date(Date.now() - 86400e3).toISOString() }];
+  globalThis.fetch = async (u, o) => String(u).includes('/v1/payments/search') ? new Response(JSON.stringify({ results: mpList }), { status: 200 }) : prev(u, o);
+  const cron = async () => { await W.fetch(new Request('https://mcm.test/cron?key=vt'), env, ctx); await Promise.all(ctx.w); ctx.w = []; };
+  const alertsBefore = db.prepare('SELECT COUNT(*) AS n FROM alerts').get().n;
+  await cron(); // primera vez: solo anota las que ya estaban
+  ok(db.prepare("SELECT status FROM mp_transfers WHERE id = 'mpt:111'").get().status === 'previa' && db.prepare('SELECT COUNT(*) AS n FROM alerts').get().n === alertsBefore, 'primera revisión anota transferencias antiguas sin avisos');
+  // clienta con pedido y comprobante por revisar
+  db.prepare("UPDATE mp_payments SET ts = ts - 5 * 86400000 WHERE status = 'por_revisar'").run(); // los de pruebas anteriores quedan antiguos
+  const T = Date.now();
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, last_in_at) VALUES ('tf1', '17841', 'clara.tf', ?, ?)").run(T, T);
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at) VALUES ('o-tf1', 'tf1', '17841', 'Chaleco', 80000, 'no_pagado', ?)").run(T - 3600e3);
+  const ev = { object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id: 'tf1' }, recipient: { id: '17841' }, timestamp: T, message: { mid: 'mid-tf1', attachments: [{ type: 'image', payload: { url: 'https://x/comp.jpg' } }] } }] }] };
+  mpList = [{ id: 222, payment_type_id: 'bank_transfer', status: 'approved', transaction_amount: 30000, date_created: new Date(T - 120e3).toISOString() }, ...mpList];
+  const body = JSON.stringify(ev); const sig = 'sha256=' + crypto.createHmac('sha256', 'secreto').update(body).digest('hex');
+  await W.fetch(new Request('https://x/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': sig } }), env, ctx); await Promise.all(ctx.w); ctx.w = [];
+  const pay = db.prepare("SELECT * FROM mp_payments WHERE id = 'tr:mid-tf1'").get();
+  ok(pay && pay.status === 'confirmado' && pay.amount === 30000 && pay.total_due === 80000 && pay.ref === '222', 'comprobante + transferencia en Mercado Pago = pago confirmado solo: ' + JSON.stringify(pay && { st: pay.status, a: pay.amount, d: pay.total_due }));
+  ok(db.prepare("SELECT status FROM orders WHERE id = 'o-tf1'").get().status === 'no_pagado', 'abono: el pedido sigue con saldo pendiente');
+  ok(db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE text LIKE '%verificada en Mercado Pago%clara.tf%falta $50.000%'").get().n === 1, 'aviso: transferencia verificada con lo que falta');
+  const key = (await call('/api/settings')).d.export_url.split('key=')[1];
+  const row = (await call('/export/ventas?key=' + key)).d.rows.find((x) => x.id === 'o:o-tf1');
+  ok(row && row.pago === 'ABONADO $30.000 · FALTA $50.000', 'planilla: abono verificado: ' + (row && row.pago));
+  // transferencia sin comprobante: aviso
+  mpList = [{ id: 333, payment_type_id: 'bank_transfer', status: 'approved', transaction_amount: 12345, date_created: new Date().toISOString() }, ...mpList];
+  await cron();
+  ok(db.prepare("SELECT status FROM mp_transfers WHERE id = 'mpt:333'").get().status === 'sin_asignar' && db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE text LIKE '%12.345%no se sabe%'").get().n === 1, 'transferencia sin comprobante: aviso para revisar');
+  await cron();
+  ok(db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE text LIKE '%12.345%'").get().n === 1, 'no repite el aviso');
+  delete env.MP_ACCESS_TOKEN; globalThis.fetch = prev;
+}

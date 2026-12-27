@@ -474,6 +474,13 @@ async function processEvent(env, accountId, ev) {
         .bind('tr:' + (msg.mid || uid()), contactId, order ? order.id : null, order ? order.total : null, ts, att.payload && att.payload.url ? att.payload.url : null, msg.mid || null).run();
       await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(contactId).run();
     }
+    if (order || askedTransfer) {
+      // Si la transferencia ya llegó a Mercado Pago, se confirma sola
+      if (order) await env.DB.prepare("UPDATE orders SET status = 'por_revisar', updated_at = ? WHERE id = ?").bind(now(), order.id).run();
+      let ok = null;
+      try { await matchTransfers(env); ok = await env.DB.prepare("SELECT status FROM mp_payments WHERE id = ?").bind('tr:' + (msg.mid || '')).first(); } catch (e) { console.log('transferencias', e && e.message); }
+      if (ok && ok.status === 'confirmado') return;
+    }
     if (!order && askedTransfer) {
       await addAlert(env, 'pago', 'Comprobante de transferencia de ' + (contact.username ? '@' + contact.username : 'clienta') + ': revisa que haya llegado el pago', 'bandeja');
       return;
@@ -791,6 +798,66 @@ async function handleMpWebhook(req, env, url) {
   return new Response('ok');
 }
 
+// ---------- transferencias que llegan a la cuenta de Mercado Pago ----------
+// Mercado Pago muestra cada transferencia recibida como un pago bank_transfer / account_fund.
+// Se cruza con los comprobantes «por revisar»: si calza, el pago queda confirmado solo.
+async function matchTransfers(env) {
+  if (!env.MP_ACCESS_TOKEN) return { checked: 0, matched: 0 };
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS mp_transfers (id TEXT PRIMARY KEY, amount INTEGER, ts INTEGER, payment_id TEXT, status TEXT)').run();
+  const sr = await mpFetch(env, '/v1/payments/search?sort=date_created&criteria=desc&limit=50&range=date_created&begin_date=NOW-3DAYS&end_date=NOW');
+  const trs = (sr.results || []).filter((p) => p.payment_type_id === 'bank_transfer' && p.status === 'approved' && !String(p.external_reference || '').startsWith('c:'));
+  // La primera vez solo se anotan las transferencias que ya estaban (sin avisos)
+  const first = !(await getSetting(env, 'mpt_init', ''));
+  let matched = 0;
+  for (const p of trs.reverse()) {
+    const tid = 'mpt:' + p.id;
+    if (await env.DB.prepare('SELECT id FROM mp_transfers WHERE id = ?').bind(tid).first()) continue;
+    const amount = Math.round(Number(p.transaction_amount) || 0);
+    const ts = Date.parse(p.date_approved || p.date_created) || now();
+    const save = (st, pid) => env.DB.prepare('INSERT OR IGNORE INTO mp_transfers (id, amount, ts, payment_id, status) VALUES (?, ?, ?, ?, ?)').bind(tid, amount, ts, pid || null, st).run();
+    if (first) { await save('previa'); continue; }
+    // ¿Ya se registró a mano un pago igual ese día?
+    const manual = await env.DB.prepare("SELECT id FROM mp_payments WHERE kind = 'transferencia' AND status = 'confirmado' AND amount = ? AND ts BETWEEN ? AND ?").bind(amount, ts - 86400e3, ts + 86400e3).first();
+    // Comprobantes por revisar: desde 1 hora antes hasta 24 horas después de la transferencia
+    const cands = ((await env.DB.prepare("SELECT p.*, c.username FROM mp_payments p JOIN contacts c ON c.id = p.contact_id WHERE p.kind = 'transferencia' AND p.status = 'por_revisar' AND p.ts BETWEEN ? AND ? ORDER BY p.ts").bind(ts - 3600e3, ts + 86400e3).all()).results) || [];
+    let pick = null;
+    if (cands.length === 1) pick = cands[0];
+    else if (cands.length > 1) {
+      const same = cands.filter((c) => c.amount === amount || c.total_due === amount);
+      if (same.length === 1) pick = same[0];
+      else {
+        const byTime = cands.slice().sort((a, b) => Math.abs(a.ts - ts) - Math.abs(b.ts - ts));
+        if (Math.abs(byTime[0].ts - ts) < 20 * 60e3 && Math.abs(byTime[1].ts - ts) > 2 * 3600e3) pick = byTime[0];
+      }
+    }
+    if (!pick) {
+      if (manual) { await save('ya_registrada', manual.id); continue; }
+      await save('sin_asignar');
+      await addAlert(env, 'pago', 'Llegó una transferencia de ' + fmtMoney(amount) + ' a Mercado Pago (' + cl(ts) + ') y no se sabe de qué clienta es: revisa los comprobantes', 'bandeja');
+      continue;
+    }
+    const order = pick.order_id
+      ? await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(pick.order_id).first()
+      : await env.DB.prepare("SELECT * FROM orders WHERE contact_id = ? AND status IN ('no_pagado', 'por_revisar', 'ofrecido') ORDER BY created_at DESC").bind(pick.contact_id).first();
+    const due = pick.total_due || (order && order.total) || null;
+    await env.DB.prepare("UPDATE mp_payments SET status = 'confirmado', amount = ?, total_due = ?, ref = ?, order_id = COALESCE(order_id, ?) WHERE id = ?").bind(amount, due, String(p.id), order ? order.id : null, pick.id).run();
+    let paid = amount;
+    if (order) {
+      const o2 = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM mp_payments WHERE order_id = ? AND status IN ('aprobado', 'confirmado')").bind(order.id).first();
+      paid = (o2 && o2.s) || amount;
+      if (order.total && paid >= order.total) await env.DB.prepare("UPDATE orders SET status = 'pagado', pay_method = 'transferencia', review_note = ?, updated_at = ? WHERE id = ?").bind('Transferencia verificada en Mercado Pago (' + p.id + ')', now(), order.id).run();
+      else if (order.status === 'por_revisar') await env.DB.prepare("UPDATE orders SET status = 'no_pagado', updated_at = ? WHERE id = ?").bind(now(), order.id).run();
+    }
+    await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(pick.contact_id).run();
+    await save('asignada', pick.id);
+    const falta = due && paid < due ? due - paid : 0;
+    await addAlert(env, 'pago', '✅ Transferencia verificada en Mercado Pago: ' + (pick.username ? '@' + pick.username : 'clienta') + ' pagó ' + fmtMoney(amount) + (falta ? ' (abono, falta ' + fmtMoney(falta) + ')' : ' (pago completo)') + ' · N° ' + p.id, 'bandeja');
+    matched++;
+  }
+  if (first) await setSetting(env, 'mpt_init', '1');
+  return { checked: trs.length, matched };
+}
+
 // ---------- planilla «Ventas fuera de live» ----------
 // La planilla de Google pide estos datos cada 5 minutos con una clave (Apps Script); no se guarda ninguna clave de Google aquí
 async function exportKey(env) {
@@ -908,6 +975,7 @@ async function importHistory(env, hours, opts = {}) {
 async function cron(env) {
   await ensureSchema(env);
   const t = now();
+  try { await matchTransfers(env); } catch (e) { console.log('transferencias', e && e.message); }
   // 1) Pedidos sin pagar: recordatorio a las 20 h (dentro de la ventana de 24 h de Instagram)
   const pend = await env.DB.prepare("SELECT o.*, c.username, c.last_in_at, c.id AS cid, c.account_id AS cacc, c.waiting_since FROM orders o JOIN contacts c ON c.id = o.contact_id WHERE o.status = 'no_pagado'").all();
   for (const o of pend.results || []) {
@@ -1264,7 +1332,7 @@ async function api(req, env, ctx, url) {
       let pays = [];
       try {
         const sr = await mpFetch(env, '/v1/payments/search?sort=date_created&criteria=desc&limit=15&range=date_created&begin_date=NOW-14DAYS&end_date=NOW');
-        pays = (sr.results || []).map((p) => ({ fecha: p.date_created, monto: p.transaction_amount, estado: p.status, tipo: p.payment_type_id, metodo: p.payment_method_id, operacion: p.operation_type, desc: String(p.description || '').slice(0, 40), nuestro: !!p.external_reference }));
+        pays = (sr.results || []).map((p) => ({ fecha: p.date_created, monto: p.transaction_amount, estado: p.status, tipo: p.payment_type_id, metodo: p.payment_method_id, operacion: p.operation_type, desc: String(p.description || '').slice(0, 40), nuestro: String(p.external_reference || '').startsWith('c:') }));
       } catch (e) { pays = [{ error: e.message }]; }
       return json({ ok: true, cuenta: { id: u.id, apodo: u.nickname, pais: u.site_id }, pagos: pays });
     } catch (e) { return bad('Mercado Pago no aceptó la clave: ' + e.message); }
