@@ -712,7 +712,7 @@ async function viewOrders() {
   document.querySelectorAll('[data-mkb]').forEach((b) => b.onclick = async () => { const o = byId(b.dataset.mkb);
     if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
     if (o.boleta !== 'si') await api('/api/orders/' + o.id + '/boleta', { decision: 'si' });
-    await copy(textoLioren(o)); confirmGo('Realizar boleta', 'Copié los datos de la boleta. Ábrela en Lioren, pega los datos y después anota el N° de boleta aquí.', LINKS.lioren, viewOrders); });
+    await copy(textoLioren(o)); confirmGo('Realizar boleta', 'Copié los datos de la boleta. En Lioren entra a <b>Emitir boleta</b> y toca tu favorito <b>«Rellenar con APIMar»</b> (en EMISOR llena los datos de la clienta; en DETALLE, el producto y el precio). Revisa y emite. Después anota el N° de boleta aquí.' + (localStorage.getItem('bm_ok') ? '' : '<br><br>¿Todavía no tienes el favorito? Está en <b>Ajustes › Lioren</b>.'), LINKS.lioren, viewOrders); });
   document.querySelectorAll('[data-pre]').forEach((b) => b.onclick = () => { const o = byId(b.dataset.pre);
     if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
     const CO = ['Blue Express', 'Chilexpress', 'Starken', 'Correos de Chile'];
@@ -732,8 +732,10 @@ async function viewOrders() {
 }
 function fichaDe(o) { return o && o.f_id ? { nombre: o.f_nombre, rut: o.f_rut, telefono: o.f_telefono, direccion: o.f_direccion, comuna: o.f_comuna, mail: o.f_mail, obs: o.f_obs } : null; }
 function pagado(o) { return o.pay_method === 'tarjeta' ? Math.round(o.total * 1.05) : o.total; }
+const LIOREN_BM = __LIOREN_BM__;
 function textoLioren(o) { const f = fichaDe(o) || {};
-  return ['BOLETA', 'Nombre: ' + (f.nombre || ''), 'RUT: ' + (f.rut || ''), 'Dirección: ' + (f.direccion || ''), 'Comuna: ' + (f.comuna || ''), 'Mail: ' + (f.mail || ''), 'Detalle: ' + (o.items || ''), 'Total: ' + money(pagado(o))].join('\n'); }
+  const j = { producto: o.items || '', total: pagado(o), nombre: f.nombre || '', rut: f.rut || '', direccion: f.direccion || '', comuna: f.comuna || '', mail: f.mail || '' };
+  return ['APIMAR:' + JSON.stringify(j), 'BOLETA', 'Nombre: ' + (f.nombre || ''), 'RUT: ' + (f.rut || ''), 'Dirección: ' + (f.direccion || ''), 'Comuna: ' + (f.comuna || ''), 'Mail: ' + (f.mail || ''), 'Detalle: ' + (o.items || ''), 'Total: ' + money(pagado(o))].join('\n'); }
 function textoEnvio(o, courier) { const f = fichaDe(o) || {};
   const valor = courier === 'Starken' ? 50000 : pagado(o);
   return ['ENVÍO POR ' + courier.toUpperCase(), 'Nombre: ' + (f.nombre || ''), 'RUT: ' + (f.rut || ''), 'Teléfono: ' + (f.telefono || ''), 'Mail: ' + (f.mail || ''), 'Dirección o sucursal: ' + (f.direccion || ''), 'Comuna: ' + (f.comuna || ''),
@@ -871,6 +873,11 @@ async function viewSettings() {
   const [a, u, s] = await Promise.all([api('/api/accounts'), api('/api/users'), api('/api/settings')]);
   const q = new URLSearchParams(location.hash.split('?')[1] || '');
   $('#main').innerHTML = `<h1>Ajustes</h1>
+    <div class="card" style="margin-bottom:14px"><h2>🧾 Lioren: botón «Rellenar con APIMar»</h2>
+    <p class="small">Llena solo el formulario de boleta de Lioren con los datos de la ficha. Tú revisas y emites. Sin costo extra.</p>
+    <p class="small"><b>Para instalarlo (una vez):</b> en Chrome muestra la barra de favoritos (Ctrl+Shift+B, o Cmd+Shift+B en Mac) y <b>arrastra</b> este botón hasta la barra:</p>
+    <p><a id="bmlink" class="btn" style="display:inline-block;padding:8px 14px;background:var(--green);color:#fff;border-radius:10px;text-decoration:none;font-weight:700">🧾 Rellenar con APIMar</a></p>
+    <p class="small mute">Uso: en Pedidos toca «Realizar boleta» (copia los datos) → en Lioren abre Emitir boleta → toca el favorito en EMISOR y otra vez en DETALLE. La primera vez Chrome pregunta si Lioren puede leer lo copiado: toca «Permitir».</p></div>
     ${q.get('ok') ? `<div class="card" style="border-color:var(--green);margin-bottom:14px">✅ Cuenta @${esc(q.get('ok'))} conectada</div>` : ''}
     ${q.get('error') ? `<div class="card" style="border-color:var(--red);margin-bottom:14px">No se pudo conectar: ${esc(q.get('error'))}</div>` : ''}
     <div class="card" style="margin-bottom:14px"><h2>Cuentas de Instagram</h2>
@@ -893,6 +900,7 @@ async function viewSettings() {
     <div class="card" style="margin-bottom:14px"><h2>Meta de respuesta</h2><p class="small mute">Si una clienta espera más que esto, al trabajador le aparece un aviso amarillo; al triple, rojo y te llega una alerta a ti.</p><div class="row"><input id="gm" type="number" min="1" max="240" style="width:110px" value="${esc(s.goal_min)}"><span>minutos</span><button id="svgm">Guardar</button></div></div>
     <div class="card"><h2>Usuarios</h2><table><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr>${u.users.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.username)}</td><td>${x.role === 'admin' ? 'Administradora' : 'Equipo (menú limitado)'}</td><td>${x.active ? 'Activo' : 'Desactivado'}</td><td><button class="ghost" data-pw="${x.id}">Cambiar clave</button>${x.id !== state.me.id ? `<button class="ghost" data-tg="${x.id}">${x.active ? 'Desactivar' : 'Activar'}</button>` : ''}</td></tr>`).join('')}</table>
     <h2 style="margin-top:16px">Agregar persona</h2><div class="row"><input id="nn" placeholder="Nombre (ej: Pato)"><input id="nu" placeholder="Usuario (ej: pato)"><input id="np" type="password" placeholder="Contraseña (mín. 8)"><select id="nr" style="width:auto"><option value="agent">Equipo</option><option value="admin">Administradora</option></select><button id="add">Crear</button></div></div>`;
+  if ($('#bmlink')) { $('#bmlink').href = LIOREN_BM; $('#bmlink').onclick = (e) => { e.preventDefault(); toast('No lo toques aquí: arrástralo a la barra de favoritos'); }; $('#bmlink').ondragend = () => localStorage.setItem('bm_ok', '1'); }
   $('#cpv').onclick = () => a.verify && copy(a.verify);
   $('#imp48').onclick = async () => {
     const hours = Number($('#impd').value) || 48;
