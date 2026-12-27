@@ -71,3 +71,9 @@ Bandeja de mensajes y ventas de Fashion Store by Mar.
   2. Permisos: agregar `pages_show_list`, `pages_manage_metadata`, `pages_read_engagement`.
   3. Guardar y en el sistema «Conectar cuenta de Instagram», marcando la fanpage y @fashionistbymar.
   4. Probar «Traer chats de hoy y ayer» (pide primero por la fanpage) y «Revisar avisos de mensajes nuevos».
+
+## 27/12/2026
+- @fashionstorevr quedó unida a la página «Fashion import USA» y al portafolio «FashionStore USA by Mar» (se hizo desde el navegador del computador; en la app del iPhone se quedaba pegado en la llave de acceso).
+- Las dos cuentas se conectaron en Ajustes → «Conectar cuenta de Instagram».
+- El nombre visible del sistema ahora es «APIMar». La dirección (mar-client-manager.pages.dev), el webhook y el nombre de la app en Meta no cambiaron.
+- Falta: confirmar que entren los mensajes de las dos cuentas y definir qué debe responder el bot.
