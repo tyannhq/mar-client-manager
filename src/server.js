@@ -129,7 +129,10 @@ async function ensureSchema(env) {
   const seeded = await env.DB.prepare("SELECT value FROM settings WHERE key = 'replies_seed'").first();
   if (!seeded && !env.NO_SEED) {
     const put = (k, v) => env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(k, v);
-    await env.DB.batch([...Object.entries(REPLY_SEED).map(([k, v]) => put('reply_' + k, v)), put('welcome_on', '1'), put('replies_seed', 'v1')]);
+    await env.DB.batch([...Object.entries(REPLY_SEED).map(([k, v]) => put('reply_' + k, v)), put('welcome_on', '1'), put('replies_seed', 'v2')]);
+  } else if (seeded && seeded.value === 'v1') {
+    // v2: se separó «cómo pagar» de «cómo comprar» (no toca lo demás)
+    await env.DB.batch([env.DB.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').bind('reply_pagar', REPLY_SEED.pagar), env.DB.prepare("UPDATE settings SET value = 'v2' WHERE key = 'replies_seed'")]);
   }
   globalThis.__schemaOk = true;
 }
@@ -436,7 +439,8 @@ const REPLY_TYPES = [
   { key: 'problema', title: 'Clienta con un problema', hint: '«Tengo un problema», «me llegó mal», «falta algo», «no me ha llegado». También abre un caso en Problemas.' },
   { key: 'pedido', title: '¿Cuándo llega mi pedido?', hint: 'Pregunta por su pedido o el envío.' },
   { key: 'talla', title: 'Pregunta por talla o stock', hint: '«¿Tienen talla M?», «¿queda en negro?»' },
-  { key: 'comprar', title: 'Cómo comprar o pagar', hint: '«¿Cómo compro?», «¿aceptan tarjeta?», «¿cuánto cuesta?» (sin precios en la respuesta).' },
+  { key: 'comprar', title: 'Cómo comprar', hint: '«¿Cómo compro?», «lo quiero», «¿cuánto cuesta?» (sin precios en la respuesta).' },
+  { key: 'pagar', title: 'Cómo pagar', hint: '«¿Aceptan tarjeta?», «¿puedo transferir?», «¿cómo pago?»' },
 ];
 // Textos que eligió Mar (27/12/2026). Se cargan una vez en la base; después se cambian en Ajustes.
 const REPLY_SEED = {
@@ -446,14 +450,17 @@ const REPLY_SEED = {
   pedido: '¡Hola{nombre}! 💕 ¿Por casualidad revisaste el seguimiento en la web de la empresa de envíos? Si no sabes cómo hacerlo, te puedo ayudar a revisar el estado.',
   talla: '¡Hola{nombre}! 💕 Déjame revisar si queda en tu talla y te cuento al tiro.',
   comprar: '¡Hola{nombre}! 😊 ¿Qué prenda te gustó? Mándame foto o el nombre y te ayudo a hacer tu pedido 💕',
+  pagar: '¡Hola{nombre}! 💕 Puedes pagar con transferencia o también con tarjeta de crédito. Con tarjeta se suma una pequeña comisión de un 5%. ¿Te gustaría hacer algún pedido?',
 };
 const PEDIDO_RE = /(cu[aá]ndo (me )?llega|mi pedido|mi compra|mi env[ií]o|el env[ií]o|despach|ya (lo|la|los|las) enviaron|n[uú]mero de (pedido|orden|seguimiento))/i;
 const TALLA_RE = /(talla|tallas|stock|queda[ns]?\b|disponible|tienen (el|la|en|otro|otra)|en (negro|blanco|rojo|azul|beige|rosado|verde|gris|caf[eé])|medidas)/i;
-const COMPRA_RE = /(c[oó]mo (compro|comprar|pago|pagar|hago (el|un) pedido)|transferencia|tarjeta|m[eé]todos? de pago|precio|cu[aá]nto (vale|cuesta|sale)|valor|lo quiero|la quiero|quiero comprar)/i;
+const PAGO_RE = /(c[oó]mo (pago|pagar|se paga|puedo pagar)|transferencia|transferir|tarjeta|d[eé]bito|cr[eé]dito|cuotas|m[eé]todos? de pago|formas? de pago|mercado ?pago|aceptan|efectivo)/i;
+const COMPRA_RE = /(c[oó]mo (compro|comprar|hago (el|un) pedido)|precio|cu[aá]nto (vale|cuesta|sale)|valor|lo quiero|la quiero|quiero comprar|hacer (un|el) pedido)/i;
 function openerType(text) {
   if (!text) return null;
   if (detectByRules(text)) return 'problema';
   if (PEDIDO_RE.test(text)) return 'pedido';
+  if (PAGO_RE.test(text)) return 'pagar';
   if (TALLA_RE.test(text)) return 'talla';
   if (COMPRA_RE.test(text)) return 'comprar';
   return null;

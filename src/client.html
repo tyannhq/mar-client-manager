@@ -704,7 +704,7 @@ async function viewSettings() {
     toast($('#wlon').checked ? 'Respuestas guardadas y activadas' : 'Respuestas guardadas (apagadas)');
   };
   $('#opn').onclick = async () => {
-    const TN = { saludo: 'Saludo / otro', problema: 'Problema', pedido: '¿Cuándo llega mi pedido?', talla: 'Talla o stock', comprar: 'Cómo comprar o pagar' };
+    const TN = { saludo: 'Saludo / otro', problema: 'Problema', pedido: '¿Cuándo llega mi pedido?', talla: 'Talla o stock', comprar: 'Cómo comprar', pagar: 'Cómo pagar' };
     try {
       const r = await api('/api/openers?days=30');
       const days = {}; for (const x of r.list) { const d = new Date(x.ts).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' }); (days[d] = days[d] || []).push(x); }
