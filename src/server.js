@@ -1062,6 +1062,11 @@ async function api(req, env, ctx, url) {
   if (path === '/api/me') return json({ id: me.id, name: me.name, role: me.role });
 
   // Registro de actividad: el navegador avisa cada 30 s
+  // Consulta mínima para saber si llegó algo nuevo (usa el índice de last_msg_at: lee una sola fila)
+  if (path === '/api/pulse') {
+    const r = await env.DB.prepare('SELECT MAX(last_msg_at) AS t FROM contacts').first();
+    return json({ t: (r && r.t) || 0 });
+  }
   if (path === '/api/heartbeat' && method === 'POST') {
     const minute = Math.floor(now() / 60000);
     const kind = body.active ? 'active' : 'idle';

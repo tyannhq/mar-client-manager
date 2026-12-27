@@ -379,3 +379,9 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const n = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE mid = 'mid-dup-1'").get().n;
   ok(n === 1, 'mensaje que Meta manda dos veces queda una sola vez: ' + n);
 }
+// ---- consulta mínima de cambios ----
+{
+  const p = (await call('/api/pulse')).d;
+  const max = db.prepare('SELECT MAX(last_msg_at) AS t FROM contacts').get().t;
+  ok(p && p.t === max, 'pulse entrega la hora del último mensaje');
+}

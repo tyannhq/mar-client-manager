@@ -253,7 +253,17 @@ async function viewInbox() {
   await loadList();
   if (state.contactId) openChat(state.contactId, true);
   clearInterval(inboxTimer);
-  inboxTimer = setInterval(() => { if (state.view !== 'bandeja') return clearInterval(inboxTimer); if (document.hidden) return; loadList(); if (state.contactId) openChat(state.contactId, false); }, 20000);
+  // Cada 5 s se pregunta solo «¿hay algo nuevo?» (una consulta mínima); si hay, se recarga. Cada 60 s se recarga igual.
+  let lastPulse = null, tick = 0;
+  inboxTimer = setInterval(async () => {
+    if (state.view !== 'bandeja') return clearInterval(inboxTimer);
+    if (document.hidden) return;
+    tick++;
+    let changed = tick % 12 === 0;
+    try { const p = await api('/api/pulse'); if (lastPulse !== null && p.t !== lastPulse) changed = true; lastPulse = p.t; } catch (e) { /* se reintenta */ }
+    if (!changed) return;
+    loadList(); if (state.contactId) openChat(state.contactId, false);
+  }, 5000);
 }
 async function loadList() {
   const d = await api('/api/contacts?filter=' + state.filter + '&canal=' + state.canal + '&acc=' + encodeURIComponent(state.canal === 'instagram' ? state.acc : '') + '&q=' + encodeURIComponent(state.q));
@@ -265,9 +275,18 @@ async function loadList() {
   el.querySelectorAll('.item').forEach((i) => i.onclick = () => { state.contactId = i.dataset.id; el.querySelectorAll('.item').forEach((x) => x.classList.toggle('on', x === i)); openChat(i.dataset.id, true); });
 }
 let lastChatSig = '';
+const chatCache = {};
+// Abre el chat al instante con lo que ya se había cargado, y luego lo completa con lo último
 async function openChat(id, force) {
+  const cached = chatCache[id];
+  if (force && cached) renderChat(id, cached, true);
   const d = await api('/api/contacts/' + encodeURIComponent(id));
-  const sig = d.messages.length + ':' + (d.messages.length ? d.messages[d.messages.length - 1].ts : 0) + ':' + d.orders.length + ':' + (d.contact.tag || '');
+  chatCache[id] = d;
+  if (state.contactId && state.contactId !== id) return; // ya se eligió otro chat
+  renderChat(id, d, force && !cached);
+}
+function renderChat(id, d, force) {
+  const sig = d.messages.length + ':' + (d.messages.length ? d.messages[d.messages.length - 1].ts : 0) + ':' + JSON.stringify((d.orders || []).map((o) => o.status + o.total)) + ':' + (d.contact.tag || '') + ':' + JSON.stringify((d.payments || []).map((x) => x.status + x.amount));
   if (!force && sig === lastChatSig) return; lastChatSig = sig;
   const c = d.contact; const chat = $('#chat'); if (!chat) return;
   const draft = $('#txt') ? $('#txt').value : '';
@@ -295,9 +314,22 @@ async function openChat(id, force) {
   if ($('#txt')) $('#txt').value = draft;
   const ms = $('#msgs'); ms.scrollTop = ms.scrollHeight;
   const send = async () => {
-    const t = $('#txt').value.trim(); if (!t) return; $('#send').disabled = true;
-    try { await api('/api/contacts/' + encodeURIComponent(id) + '/send', { text: t }); $('#txt').value = ''; await openChat(id, true); loadList(); } catch (e) { toast(e.message); }
-    if ($('#send')) $('#send').disabled = false;
+    const t = $('#txt').value.trim(); if (!t) return;
+    // El mensaje aparece de inmediato; se confirma cuando Instagram responde
+    $('#txt').value = '';
+    const box = $('#msgs'); const tmp = document.createElement('div');
+    tmp.innerHTML = msgHtml({ direction: 'out', text: t, ts: Date.now(), user_name: 'enviando…' }); const bubble = tmp.firstChild; bubble.style.opacity = '.6';
+    box.appendChild(bubble); box.scrollTop = box.scrollHeight;
+    try {
+      await api('/api/contacts/' + encodeURIComponent(id) + '/send', { text: t });
+      bubble.style.opacity = '1'; const mt = bubble.querySelector('.meta'); if (mt) mt.textContent = hm(Date.now()) + ' · enviado';
+      openChat(id, false); loadList();
+    } catch (e) {
+      bubble.style.opacity = '1'; bubble.style.outline = '2px solid var(--red)';
+      const mt = bubble.querySelector('.meta'); if (mt) mt.textContent = 'No se envió: ' + e.message;
+      if ($('#txt') && !$('#txt').value) $('#txt').value = t;
+      toast(e.message);
+    }
   };
   if ($('#send')) $('#send').onclick = send; if ($('#txt')) $('#txt').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
   if ($('#b-twin')) $('#b-twin').onclick = (e) => { state.contactId = e.target.dataset.id; openChat(state.contactId, true); loadList(); };
