@@ -244,10 +244,11 @@ async function handleProblem(env, contact, text, opts = {}) {
       .bind(uid(), caseId, t, 'Problema detectado', '"' + text.slice(0, 300) + '"'),
     env.DB.prepare("UPDATE contacts SET tag = 'problema' WHERE id = ?").bind(contact.id),
   ]);
-  if (!opts.noReply) try {
-    await sendInstagram(env, contact, { text: PROBLEM_AUTO_TEXT }, 'auto');
+  const ptext = opts.noReply ? '' : personalize(await replyText(env, 'problema'), contact);
+  if (ptext) try {
+    await sendInstagram(env, contact, { text: ptext }, 'auto');
     await env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)')
-      .bind(uid(), caseId, now(), 'Respuesta automática enviada', PROBLEM_AUTO_TEXT).run();
+      .bind(uid(), caseId, now(), 'Respuesta automática enviada', ptext).run();
   } catch (e) {
     await env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail) VALUES (?, ?, ?, ?, ?)')
       .bind(uid(), caseId, now(), 'No se pudo enviar la respuesta automática', String(e.message || e)).run();
@@ -418,20 +419,71 @@ async function processEvent(env, accountId, ev) {
   }
 }
 
-// ---------- saludo automático ----------
-// Se manda cuando una clienta escribe por primera vez, o cuando vuelve a escribir después de varias horas sin conversar.
-// Solo Instagram, solo si está activado en Ajustes, y no si el mensaje es un reclamo (ese tiene su propia respuesta).
+// ---------- respuestas automáticas ----------
+// Solo al empezar una conversación (primera vez, o después de varias horas sin hablar), una sola respuesta,
+// elegida según cómo parte la clienta. Cada texto se escribe en Ajustes; vacío = no se manda.
+// Para no sonar a robot: varias versiones separadas por una línea con --- (se elige una al azar) y {nombre}.
 const DEFAULT_WELCOME = '¡Hola! 💕 Gracias por escribirnos. En un ratito te respondemos.';
+const REPLY_TYPES = [
+  { key: 'nueva', title: 'Clienta nueva escribe por primera vez', hint: 'Nunca nos había escrito.' },
+  { key: 'actual', title: 'Clienta actual vuelve a escribir', hint: 'Ya nos había escrito o comprado antes. Si lo dejas vacío, se usa el de clienta nueva.' },
+  { key: 'problema', title: 'Clienta con un problema', hint: '«Tengo un problema», «me llegó mal», «falta algo», «no me ha llegado». También abre un caso en Problemas.' },
+  { key: 'pedido', title: '¿Cuándo llega mi pedido?', hint: 'Pregunta por su pedido o el envío.' },
+  { key: 'talla', title: 'Pregunta por talla o stock', hint: '«¿Tienen talla M?», «¿queda en negro?»' },
+  { key: 'comprar', title: 'Cómo comprar o pagar', hint: '«¿Cómo compro?», «¿aceptan tarjeta?», «¿cuánto cuesta?» (sin precios en la respuesta).' },
+];
+const PEDIDO_RE = /(cu[aá]ndo (me )?llega|mi pedido|mi compra|mi env[ií]o|el env[ií]o|despach|ya (lo|la|los|las) enviaron|n[uú]mero de (pedido|orden|seguimiento))/i;
+const TALLA_RE = /(talla|tallas|stock|queda[ns]?\b|disponible|tienen (el|la|en|otro|otra)|en (negro|blanco|rojo|azul|beige|rosado|verde|gris|caf[eé])|medidas)/i;
+const COMPRA_RE = /(c[oó]mo (compro|comprar|pago|pagar|hago (el|un) pedido)|transferencia|tarjeta|m[eé]todos? de pago|precio|cu[aá]nto (vale|cuesta|sale)|valor|lo quiero|la quiero|quiero comprar)/i;
+function openerType(text) {
+  if (!text) return null;
+  if (detectByRules(text)) return 'problema';
+  if (PEDIDO_RE.test(text)) return 'pedido';
+  if (TALLA_RE.test(text)) return 'talla';
+  if (COMPRA_RE.test(text)) return 'comprar';
+  return null;
+}
+async function replyText(env, key) {
+  const def = key === 'problema' ? PROBLEM_AUTO_TEXT : key === 'nueva' ? await getSetting(env, 'welcome_text', DEFAULT_WELCOME) : '';
+  return getSetting(env, 'reply_' + key, def);
+}
+// Elige una versión al azar y pone el nombre de la clienta
+function personalize(text, contact) {
+  const opts = String(text || '').split(/\n\s*-{3,}\s*\n/).map((x) => x.trim()).filter(Boolean);
+  if (!opts.length) return '';
+  const pick = opts[Math.floor(Math.random() * opts.length)];
+  const first = String((contact && contact.name) || '').trim().split(/\s+/)[0] || '';
+  return pick.replace(/\s*\{nombre\}/gi, first ? ' ' + first : '').replace(/^\s+/, '').replace(/\s+([,!?.])/g, '$1');
+}
 async function maybeWelcome(env, contact, text, prevLast, ts) {
   if (isWa(contact)) return;
   if ((await getSetting(env, 'welcome_on', '0')) !== '1') return;
   const gapH = Math.max(1, Number(await getSetting(env, 'welcome_gap_h', '12')) || 12);
-  if (prevLast && ts - prevLast < gapH * 3600e3) return; // conversación en curso
-  if (text && detectByRules(text)) return;
-  const welcome = (await getSetting(env, 'welcome_text', DEFAULT_WELCOME)).trim();
-  if (!welcome) return;
-  try { await sendInstagram(env, contact, { text: welcome }, 'auto'); }
-  catch (e) { console.log('saludo automático', e && e.message); }
+  if (prevLast && ts - prevLast < gapH * 3600e3) return; // conversación en curso: responde una persona
+  const type = openerType(text);
+  if (type === 'problema') return; // lo responde handleProblem (y abre el caso)
+  let body = type ? (await replyText(env, type)).trim() : '';
+  if (!body) body = prevLast ? (await replyText(env, 'actual')).trim() : '';
+  if (!body) body = (await replyText(env, 'nueva')).trim();
+  const out = personalize(body, contact);
+  if (!out) return;
+  try { await sendInstagram(env, contact, { text: out }, 'auto'); }
+  catch (e) { console.log('respuesta automática', e && e.message); }
+}
+
+// Cómo empiezan las conversaciones (primer mensaje de la clienta después de varias horas sin hablar)
+async function openers(env, days) {
+  const since = now() - days * 86400e3;
+  const gap = Math.max(1, Number(await getSetting(env, 'welcome_gap_h', '12')) || 12) * 3600e3;
+  const rows = (await env.DB.prepare(`SELECT m.contact_id, m.text, m.ts, c.username, c.account_id FROM (
+      SELECT contact_id, text, ts, direction, LAG(ts) OVER (PARTITION BY contact_id ORDER BY ts) AS prev FROM messages WHERE ts >= ?
+    ) m JOIN contacts c ON c.id = m.contact_id
+    WHERE m.direction = 'in' AND (m.prev IS NULL OR m.ts - m.prev > ?) AND COALESCE(c.platform, 'instagram') = 'instagram'
+    ORDER BY m.ts DESC LIMIT 600`).bind(since, gap).all()).results || [];
+  const accs = Object.fromEntries((((await env.DB.prepare('SELECT id, username FROM accounts').all()).results) || []).map((a) => [a.id, a.username]));
+  const list = rows.map((r) => ({ ts: r.ts, username: r.username || '', account: accs[r.account_id] || '', text: String(r.text || '').slice(0, 300), type: openerType(r.text) || 'saludo' }));
+  const counts = {}; for (const x of list) counts[x.type] = (counts[x.type] || 0) + 1;
+  return { days, total: list.length, counts, list };
 }
 
 // ---------- WhatsApp Business (solo lectura) ----------
@@ -1201,14 +1253,20 @@ async function api(req, env, ctx, url) {
     const rows = await env.DB.prepare("SELECT id, username, token_expires, created_at, page_id FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all();
     return json({ accounts: rows.results || [], appIdSet: !!CONFIG(env), secretSet: !!SECRET(env), aiSet: !!env.AI, redirect: url.origin + '/oauth/callback', webhook: url.origin + '/webhook', verify: await verifyToken(env), dbSet: !!env.DB });
   }
+  if (path === '/api/openers') {
+    if (!isAdmin) return bad('Solo la administradora', 403);
+    return json(await openers(env, Math.min(60, Math.max(1, Number(url.searchParams.get('days')) || 30))));
+  }
   if (path === '/api/settings' && method === 'GET') {
     return json({ transfer_text: await getSetting(env, 'transfer_text', DEFAULT_TRANSFER), goal_min: await getSetting(env, 'goal_min', '10'),
-      welcome_on: (await getSetting(env, 'welcome_on', '0')) === '1', welcome_text: await getSetting(env, 'welcome_text', DEFAULT_WELCOME), welcome_gap_h: await getSetting(env, 'welcome_gap_h', '12') });
+      welcome_on: (await getSetting(env, 'welcome_on', '0')) === '1', welcome_gap_h: await getSetting(env, 'welcome_gap_h', '12'),
+      replies: await Promise.all(REPLY_TYPES.map(async (t) => ({ ...t, text: await replyText(env, t.key) }))) });
   }
   if (path === '/api/settings' && method === 'POST') {
     if (body.transfer_text !== undefined) await setSetting(env, 'transfer_text', String(body.transfer_text || '').slice(0, 800));
     if (body.welcome_on !== undefined) await setSetting(env, 'welcome_on', body.welcome_on ? '1' : '0');
-    if (body.welcome_text !== undefined) await setSetting(env, 'welcome_text', String(body.welcome_text || '').slice(0, 900));
+    if (body.welcome_text !== undefined) await setSetting(env, 'reply_nueva', String(body.welcome_text || '').slice(0, 2000));
+    if (body.replies && typeof body.replies === 'object') for (const t of REPLY_TYPES) if (body.replies[t.key] !== undefined) await setSetting(env, 'reply_' + t.key, String(body.replies[t.key] || '').slice(0, 2000));
     if (body.welcome_gap_h !== undefined) await setSetting(env, 'welcome_gap_h', String(Math.min(168, Math.max(1, Math.round(Number(body.welcome_gap_h) || 12)))));
     if (body.goal_min !== undefined) await setSetting(env, 'goal_min', String(Math.min(240, Math.max(1, Math.round(Number(body.goal_min) || 10)))));
     return json({ ok: true });
