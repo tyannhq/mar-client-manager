@@ -121,6 +121,7 @@ const MIGRATIONS = [
   'ALTER TABLE accounts ADD COLUMN page_id TEXT',
   'ALTER TABLE contacts ADD COLUMN hist_from INTEGER',
   'ALTER TABLE contacts ADD COLUMN no_profile INTEGER',
+  'ALTER TABLE contacts ADD COLUMN hist_tried INTEGER',
   // Limpia mensajes repetidos: la copia de Instagram de un mensaje que ya se había enviado desde el sistema
   "DELETE FROM messages WHERE direction = 'out' AND sent_by = 'app' AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.contact_id = messages.contact_id AND m2.direction = 'out' AND m2.sent_by <> 'app' AND m2.text = messages.text AND ABS(m2.ts - messages.ts) < 180000)",
 ];
@@ -423,7 +424,23 @@ async function processEvent(env, accountId, ev) {
     return;
   }
 
-  await maybeWelcome(env, contact, text, prevLast, ts);
+  // Primera vez que escribe (o nunca se trajo su historia): se trae su chat anterior, así se sabe si ya es clienta
+  let lastBefore = prevLast;
+  if (!contact.hist_tried && !isWa(contact)) {
+    try {
+      const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(accountId).first();
+      if (acc) await importOneUser(env, acc, contactId, 4380);
+      const pb = await env.DB.prepare('SELECT MAX(ts) AS t FROM messages WHERE contact_id = ? AND ts < ?').bind(contactId, ts - 1000).first();
+      if (pb && pb.t) lastBefore = Math.max(lastBefore || 0, pb.t);
+    } catch (e) { /* si Meta no lo entrega, se sigue igual */ }
+    contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(contactId).first();
+  }
+  // Si ya habló con la otra cuenta de la tienda, no es clienta nueva
+  if (!lastBefore && contact.username) {
+    const tw = await env.DB.prepare('SELECT MAX(last_msg_at) AS t FROM contacts WHERE LOWER(username) = LOWER(?) AND id <> ? AND account_id <> ?').bind(contact.username, contactId, accountId).first();
+    if (tw && tw.t) lastBefore = tw.t;
+  }
+  await maybeWelcome(env, contact, text, lastBefore, ts);
 
   // Comprobante: foto o archivo mientras tiene un pedido sin pagar
   if (att && (att.type === 'image' || att.type === 'file')) {
@@ -695,6 +712,20 @@ async function linkedPage(acc, budget) {
   budget.left--;
   const pages = await igFetch('/me/accounts?fields=id,name,access_token,instagram_business_account{id}&limit=50', acc.token);
   return (pages.data || []).find((p) => p.instagram_business_account && String(p.instagram_business_account.id) === String(acc.id)) || null;
+}
+
+// Trae el historial de UNA clienta (sirve aunque la cuenta tenga demasiados chats para listarlos todos:
+// Meta corta la lista completa sin «acceso avanzado», pero deja pedir la conversación de una persona)
+async function importOneUser(env, acc, igsid, hours) {
+  await env.DB.prepare('UPDATE contacts SET hist_tried = ? WHERE id = ?').bind(now(), igsid).run();
+  let token = acc.token, base = '/' + acc.id;
+  if (acc.page_id) {
+    try { const pg = await igFetch('/' + acc.page_id + '?fields=access_token', acc.token); token = pg.access_token || acc.token; base = '/' + acc.page_id; } catch (e) { /* por la cuenta */ }
+  }
+  const r = await igFetch(base + '/conversations?platform=instagram&user_id=' + encodeURIComponent(igsid) + '&fields=id,updated_time,participants', token);
+  const cv = (r.data || [])[0];
+  if (!cv) return { skip: 'sin_chat' };
+  return importConversation(env, acc, cv, now() - (hours || 4380) * 3600e3, { left: 12, halved: 0 }, token);
 }
 
 async function importHistory(env, hours, opts = {}) {
@@ -1396,11 +1427,16 @@ async function subscribeAccount(env, acc, token) {
       pageId = pg.id;
       // Para Instagram basta con que la página tenga la app instalada: «messages» de la página es de Messenger y pide pages_messaging.
       // Los mensajes de Instagram llegan por la suscripción de la app al objeto «instagram».
-      await igFetch('/' + pg.id + '/subscribed_apps?subscribed_fields=feed', pg.access_token || token, { method: 'POST' });
-      const chk = await igFetch('/' + pg.id + '/subscribed_apps', pg.access_token || token).catch(() => ({}));
-      const me = (chk.data || []).find((x) => String(x.id) === String(IGID(env)));
-      steps.push('página ' + (pg.name || pg.id) + (me ? ' suscrita (' + ((me.subscribed_fields || []).join(', ') || 'sin campos') + ')' : ' suscrita'));
-      ok = true;
+      const ptk = pg.access_token || token; const errs = [];
+      let me = null;
+      for (const f of ['feed', 'mention', 'name', 'feed,mention']) {
+        try { await igFetch('/' + pg.id + '/subscribed_apps?subscribed_fields=' + f, ptk, { method: 'POST' }); } catch (e) { errs.push(f + ': ' + shortErr(e)); continue; }
+        const chk = await igFetch('/' + pg.id + '/subscribed_apps', ptk).catch(() => ({}));
+        me = (chk.data || []).find((x) => String(x.id) === String(IGID(env))) || ((chk.data || []).length ? chk.data[0] : null);
+        if (me) break;
+      }
+      steps.push('página ' + (pg.name || pg.id) + (me ? ' suscrita (' + ((me.subscribed_fields || []).join(', ') || 'sin campos') + ')' : ' NO quedó suscrita' + (errs.length ? ' · ' + errs.join(' · ') : ' (Meta aceptó pero no aparece)')));
+      ok = ok && !!me;
     }
   } catch (e) { steps.push('página de Facebook: ' + shortErr(e)); }
   if (pageId && pageId !== acc.page_id) await env.DB.prepare('UPDATE accounts SET page_id = ? WHERE id = ?').bind(pageId, acc.id).run();

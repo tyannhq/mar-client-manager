@@ -280,3 +280,25 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const b = (await call('/api/contacts?acc=fashionstorevr')).d.contacts;
   ok(b.length > 0 && b.every((c) => c.account_username === 'fashionstorevr'), 'filtro: solo chats de Fashion Store VR');
 }
+// ---- historial de una clienta al escribir por primera vez + ya conocida en la otra cuenta ----
+{
+  const prev = globalThis.fetch; const out = []; let asked = '';
+  globalThis.fetch = async (url, o = {}) => { const u = String(url);
+    if (o.method === 'POST' && u.includes('/messages')) { out.push(o.body); return new Response(JSON.stringify({ message_id: 'h' + out.length }), { status: 200 }); }
+    if (u.includes('fields=access_token')) return new Response(JSON.stringify({ access_token: 'ptok' }), { status: 200 });
+    if (u.includes('user_id=hist1')) { asked = u; return new Response(JSON.stringify({ data: [{ id: 'cvh1', updated_time: new Date().toISOString(), participants: { data: [{ id: '17842', username: 'fashionistbymar' }, { id: 'hist1', username: 'clienta.antigua' }] } }] }), { status: 200 }); }
+    if (u.includes('/cvh1/messages')) return new Response(JSON.stringify({ data: [{ id: 'old-m1', created_time: new Date(Date.now() - 40 * 86400e3).toISOString(), from: { id: 'hist1' }, message: 'quiero el vestido' }] }), { status: 200 });
+    if (u.includes('/hist1?')) return new Response(JSON.stringify({ username: 'clienta.antigua' }), { status: 200 });
+    if (u.includes('/hist2?')) return new Response(JSON.stringify({ username: 'juanita.perez' }), { status: 200 });
+    return new Response(JSON.stringify({ data: [] }), { status: 200 }); };
+  db.prepare("UPDATE accounts SET page_id = 'PGF' WHERE id = '17842'").run();
+  const sign = (b) => 'sha256=' + crypto.createHmac('sha256', 'secreto').update(b).digest('hex');
+  const dm = (from, mid, text) => { const b = JSON.stringify({ object: 'instagram', entry: [{ id: '17842', messaging: [{ sender: { id: from }, recipient: { id: '17842' }, timestamp: Date.now(), message: { mid, text } }] }] }); return call('/webhook', b, { 'x-hub-signature-256': sign(b) }); };
+  await dm('hist1', 'new-m1', 'hola!');
+  const d = (await call('/api/contacts/hist1')).d;
+  ok(asked.includes('/PGF/conversations') && d.messages.some((m) => m.text === 'quiero el vestido'), 'al escribir por primera vez trae su chat anterior por la página');
+  ok(out.length === 1 && out[0].includes('de nuevo'), 'con historia anterior recibe el saludo de clienta actual, no el de nueva');
+  await dm('hist2', 'new-m2', 'hola');
+  ok(out.length === 2 && out[1].includes('de nuevo'), 'si ya habló con la otra cuenta, no la trata como clienta nueva');
+  globalThis.fetch = prev;
+}
