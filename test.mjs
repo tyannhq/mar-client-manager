@@ -4,11 +4,11 @@ const mod = await import('./dist/worker.mjs'); const W = mod.default;
 const db = new DatabaseSync(':memory:');
 class Stmt { constructor(sql){this.sql=sql;this.args=[]} bind(...a){this.args=a.map(v=>v===undefined?null:(typeof v==='boolean'?(v?1:0):v));return this}
   first(){return Promise.resolve(db.prepare(this.sql).get(...this.args)??null)} all(){return Promise.resolve({results:db.prepare(this.sql).all(...this.args)})}
-  run(){db.prepare(this.sql).run(...this.args);return Promise.resolve({})} }
+  run(){const r=db.prepare(this.sql).run(...this.args);return Promise.resolve({meta:{changes:Number(r.changes)}})} }
 const D1 = { prepare:(s)=>new Stmt(s), batch: async (st)=>{for(const s of st) await s.run(); return []} };
 const sent=[];
 globalThis.fetch = async (url, opts={}) => { sent.push({url:String(url), body: opts.body}); 
-  if (String(url).includes('/me/messages')) return new Response(JSON.stringify({message_id:'m'+sent.length}),{status:200});
+  if (String(url).includes('/me/messages')) return new Response(JSON.stringify({message_id:'m'+sent.length+'-'+Math.random().toString(36).slice(2)}),{status:200});
   if (String(url).includes('fields=name,username')) return new Response(JSON.stringify({username:'verito.rose',name:'Verónica'}),{status:200});
   return new Response('{}',{status:200}); };
 const env = { DB: D1, IG_APP_SECRET:'secreto', VERIFY_TOKEN:'vt', NO_SEED:true };
@@ -369,4 +369,13 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(row && row.nombre === 'ABONA' && row.producto === 'RELOJ ARMANI' && row.pago === 'PAGADO' && row.color === 'verde', 'fila de la planilla: usuario en mayúscula, producto y pagado (dos abonos completan): ' + JSON.stringify(row));
   const r2 = r.find((x) => x.id.startsWith('c:trf2'));
   ok(r2 && r2.pago.startsWith('ABONADO') && r2.color === 'celeste', 'abono sin pedido: ABONADO en celeste: ' + JSON.stringify(r2));
+}
+// ---- Meta manda el mismo aviso dos veces: se guarda una sola vez ----
+{
+  const ev = { object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id: 'dup1' }, recipient: { id: '17841' }, timestamp: Date.now(), message: { mid: 'mid-dup-1', text: 'hola, ¿tienen talla M?' } }] }] };
+  const body = JSON.stringify(ev);
+  const sig = 'sha256=' + crypto.createHmac('sha256', 'secreto').update(body).digest('hex');
+  for (let i = 0; i < 2; i++) { await W.fetch(new Request('https://x/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': sig } }), env, ctx); await Promise.all(ctx.w); }
+  const n = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE mid = 'mid-dup-1'").get().n;
+  ok(n === 1, 'mensaje que Meta manda dos veces queda una sola vez: ' + n);
 }

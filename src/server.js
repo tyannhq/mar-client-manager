@@ -138,6 +138,14 @@ async function ensureSchema(env) {
   await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
   for (const m of MIGRATIONS) { try { await env.DB.prepare(m).run(); } catch (e) { /* ya aplicada */ } }
   for (const ix of ['CREATE INDEX IF NOT EXISTS idx_contacts_ulower ON contacts (LOWER(username))', 'CREATE INDEX IF NOT EXISTS idx_contacts_lastmsg ON contacts (last_msg_at)', 'CREATE INDEX IF NOT EXISTS idx_contacts_waiting ON contacts (waiting_since)', 'CREATE INDEX IF NOT EXISTS idx_contacts_lastin ON contacts (last_in_at)', 'CREATE INDEX IF NOT EXISTS idx_msg_sentby ON messages (sent_by, ts)', 'CREATE INDEX IF NOT EXISTS idx_orders_contact ON orders (contact_id)', 'CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status)', 'CREATE INDEX IF NOT EXISTS idx_cases_contact ON cases (contact_id, status)', 'CREATE INDEX IF NOT EXISTS idx_cases_status ON cases (status)', 'CREATE INDEX IF NOT EXISTS idx_caseev_case ON case_events (case_id, ts)', 'CREATE INDEX IF NOT EXISTS idx_pay_contact ON mp_payments (contact_id, ts)', 'CREATE INDEX IF NOT EXISTS idx_act_user ON activity (user_id, kind, minute)', 'CREATE INDEX IF NOT EXISTS idx_pick_when ON pickups (when_ts)']) { try { await env.DB.prepare(ix).run(); } catch (e) { /* tabla sin esa columna */ } }
+  // Un mismo mensaje de Meta (mismo identificador) se guarda una sola vez, aunque Meta lo mande dos veces
+  if (!(await env.DB.prepare("SELECT value FROM settings WHERE key = 'mid_unique_v1'").first())) {
+    try {
+      await env.DB.prepare('DELETE FROM messages WHERE mid IS NOT NULL AND rowid NOT IN (SELECT MIN(rowid) FROM messages WHERE mid IS NOT NULL GROUP BY mid)').run();
+      await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_mid_u ON messages (mid) WHERE mid IS NOT NULL').run();
+      await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('mid_unique_v1', '1')").run();
+    } catch (e) { /* se reintenta en la próxima vuelta */ }
+  }
   // Limpieza de mensajes repetidos: una sola vez (es una consulta pesada)
   if (!(await env.DB.prepare("SELECT value FROM settings WHERE key = 'dedupe_v1'").first())) {
     try { await env.DB.prepare("DELETE FROM messages WHERE direction = 'out' AND sent_by = 'app' AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.contact_id = messages.contact_id AND m2.direction = 'out' AND m2.sent_by <> 'app' AND m2.text = messages.text AND ABS(m2.ts - messages.ts) < 180000)").run(); } catch (e) { /* se intenta otro día */ }
@@ -206,10 +214,11 @@ async function sendInstagram(env, contact, message, sentBy) {
   const ts = now();
   // Si la copia de Instagram llegó antes que esto, se reemplaza por el mensaje del sistema
   await env.DB.prepare("DELETE FROM messages WHERE contact_id = ? AND direction = 'out' AND sent_by = 'app' AND text = ? AND ts > ?").bind(contact.id, message.text || '[archivo]', ts - 180e3).run();
+  if (data.message_id) await env.DB.prepare("DELETE FROM messages WHERE mid = ? AND sent_by = 'app'").bind(data.message_id).run();
   let responseSecs = null;
   if (sentBy && sentBy !== 'auto' && contact.waiting_since) responseSecs = Math.round((ts - contact.waiting_since) / 1000);
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, response_secs, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    env.DB.prepare('INSERT OR IGNORE INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, response_secs, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(uid(), contact.id, contact.account_id, 'out', message.text || '[archivo]', ts, sentBy || 'auto', responseSecs, data.message_id || null),
     env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_out_at = ?, waiting_since = CASE WHEN ? = \'auto\' THEN waiting_since ELSE NULL END, last_text = ? WHERE id = ?')
       .bind(ts, ts, sentBy || 'auto', message.text || '[archivo]', contact.id),
@@ -414,19 +423,18 @@ async function processEvent(env, accountId, ev) {
     // Respuesta hecha fuera del sistema (desde la app de Instagram)
     let responseSecs = contact.waiting_since ? Math.round((ts - contact.waiting_since) / 1000) : null;
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, attachment, ts, sent_by, response_secs, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      env.DB.prepare('INSERT OR IGNORE INTO messages (id, contact_id, account_id, direction, text, attachment, ts, sent_by, response_secs, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(uid(), contactId, accountId, 'out', shown, attachment, ts, 'app', responseSecs, msg.mid || null),
       env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_out_at = ?, waiting_since = NULL, last_text = ? WHERE id = ?').bind(ts, ts, shown, contactId),
     ]);
     return;
   }
 
-  await env.DB.batch([
-    env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, attachment, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(uid(), contactId, accountId, 'in', shown, attachment, ts, null, msg.mid || null),
-    env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = ?, waiting_since = COALESCE(waiting_since, ?), last_text = ? WHERE id = ?')
-      .bind(ts, ts, ts, shown, contactId),
-  ]);
+  const ins = await env.DB.prepare('INSERT OR IGNORE INTO messages (id, contact_id, account_id, direction, text, attachment, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(uid(), contactId, accountId, 'in', shown, attachment, ts, null, msg.mid || null).run();
+  if (ins && ins.meta && ins.meta.changes === 0) return; // Meta mandó el mismo aviso dos veces: ya está guardado
+  await env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = ?, waiting_since = COALESCE(waiting_since, ?), last_text = ? WHERE id = ?')
+    .bind(ts, ts, ts, shown, contactId).run();
   contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(contactId).first();
 
   if (msg.quick_reply && msg.quick_reply.payload) {
@@ -593,7 +601,7 @@ async function saveWhatsApp(env, accountId, phone, name, m, dir) {
     await env.DB.prepare('UPDATE contacts SET name = ? WHERE id = ?').bind(name, cid).run();
   }
   const isNewest = !contact || !contact.last_msg_at || ts >= contact.last_msg_at;
-  const stmts = [env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+  const stmts = [env.DB.prepare('INSERT OR IGNORE INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(uid(), cid, accountId, dir, text, ts, dir === 'out' ? 'app' : null, m.id)];
   if (isNewest) {
     stmts.push(dir === 'in'
@@ -686,7 +694,7 @@ async function importConversation(env, acc, cv, since, budget, token) {
     const ts = Date.parse(m.created_time);
     const dir = m.from && String(m.from.id) === cid ? 'in' : 'out';
     const text = m.message || '[foto o archivo]';
-    if (!known.has(m.id)) inserts.push(env.DB.prepare('INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(uid(), cid, acc.id, dir, text, ts, dir === 'out' ? 'app' : null, m.id));
+    if (!known.has(m.id)) inserts.push(env.DB.prepare('INSERT OR IGNORE INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(uid(), cid, acc.id, dir, text, ts, dir === 'out' ? 'app' : null, m.id));
     if (dir === 'in') lastIn = ts; else lastOut = ts;
     if (ts >= lastTs) { lastTs = ts; lastText = text; lastDir = dir; }
   }
