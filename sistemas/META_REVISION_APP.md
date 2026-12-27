@@ -43,7 +43,7 @@ Our staff sometimes need more than 24 hours to answer a customer: for example, t
 APIMar is a private inbox for the staff of Fashion Store by Mar. To test it:
 
 1. Open https://mar-client-manager.pages.dev and log in with the test user below.
-2. Go to "Ajustes" (Settings) and press "Conectar cuentas de Instagram" (Connect Instagram accounts). Facebook Login opens: choose the Page and the Instagram account and accept the permissions.
+2. Go to "Ajustes" (Settings) and press "Conectar cuenta de Instagram" (Connect Instagram account). Facebook Login opens: choose the Page and the Instagram account and accept the permissions.
 3. From any Instagram account, send a Direct message to @fashionstorevr.
 4. In APIMar open "Bandeja" (Inbox): the message appears in a few seconds. Open the conversation, write a reply and press "Enviar" (Send). The reply arrives in the customer's Instagram Direct.
 
@@ -54,7 +54,7 @@ Test user: (usuario y contraseña de prueba: se escriben solo en el formulario d
 Grabar la pantalla del computador (Mac: Cmd+Shift+5, «Grabar pantalla completa») mostrando, sin cortes:
 
 1. Entrar a APIMar con usuario y contraseña.
-2. Ajustes › «Conectar cuentas de Instagram»: se abre la ventana de Facebook, se elige la página y la cuenta de Instagram, se aceptan los permisos y vuelve a APIMar con «Cuenta conectada».
+2. Ajustes › «Conectar cuenta de Instagram»: se abre la ventana de Facebook, se elige la página y la cuenta de Instagram, se aceptan los permisos y vuelve a APIMar con «Cuenta conectada».
 3. Desde otro teléfono o cuenta personal, mandar un mensaje a @fashionstorevr.
 4. En APIMar › Bandeja aparece el mensaje. Abrirlo, escribir una respuesta y enviarla.
 5. Mostrar en el Instagram de la cuenta personal que llegó la respuesta.
