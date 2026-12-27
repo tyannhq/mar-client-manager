@@ -774,6 +774,48 @@ async function handleMpWebhook(req, env, url) {
   return new Response('ok');
 }
 
+// ---------- planilla «Ventas fuera de live» ----------
+// La planilla de Google pide estos datos cada 5 minutos con una clave (Apps Script); no se guarda ninguna clave de Google aquí
+async function exportKey(env) {
+  let k = await getSetting(env, 'export_key', '');
+  if (!k) { const b = new Uint8Array(18); crypto.getRandomValues(b); k = [...b].map((x) => x.toString(16).padStart(2, '0')).join(''); await setSetting(env, 'export_key', k); }
+  return k;
+}
+function cl(ts) { return new Date(ts).toLocaleString('es-CL', { timeZone: 'America/Santiago', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).replace(',', ''); }
+async function ventasRows(env) {
+  const since = now() - 60 * 86400e3;
+  const KN = { mercadopago: 'MP LINK', transferencia: 'TRANSFERENCIA', efectivo: 'EFECTIVO', tarjeta: 'TARJETA' };
+  const ACC = { fashionstorevr: 'FASHION STORE VR', fashionistbymar: 'FASHIONIST BY MAR' };
+  const orders = (await env.DB.prepare("SELECT o.*, c.username, c.name, a.username AS acc FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = c.account_id WHERE o.created_at > ? AND o.status <> 'rechazado' ORDER BY o.created_at").bind(since).all()).results || [];
+  const pays = (await env.DB.prepare("SELECT p.*, c.username, c.name, a.username AS acc FROM mp_payments p JOIN contacts c ON c.id = p.contact_id LEFT JOIN accounts a ON a.id = c.account_id WHERE p.ts > ? AND p.status IN ('aprobado', 'confirmado', 'por_revisar') ORDER BY p.ts").bind(since).all()).results || [];
+  const who = (x) => String(x.username || x.name || 'CLIENTA').toUpperCase();
+  const det = (ps, acc) => ps.map((p) => (KN[p.kind] || 'PAGO') + ' ' + cl(p.ts) + (p.amount ? ' · ' + fmtMoney(p.amount) : '') + (p.ref ? ' · N° ' + p.ref : '') + (p.status === 'por_revisar' ? ' · COMPROBANTE POR REVISAR' : '')).join(' / ') + (acc ? ' · POR ' + (ACC[acc] || '@' + acc.toUpperCase()) : '');
+  const used = new Set(); const rows = [];
+  for (const o of orders) {
+    const ps = pays.filter((p) => p.contact_id === o.contact_id && (p.order_id === o.id || (!p.order_id && p.ts >= o.created_at - 86400e3)) && !used.has(p.id));
+    ps.forEach((p) => used.add(p.id));
+    const paid = ps.filter((p) => p.status !== 'por_revisar').reduce((a, p) => a + (p.amount || 0), 0);
+    let pago, color;
+    if (o.status === 'pagado' || (o.total && paid >= o.total)) { pago = 'PAGADO'; color = 'verde'; }
+    else if (paid > 0) { pago = 'ABONADO ' + fmtMoney(paid); color = 'celeste'; }
+    else if (o.status === 'por_revisar' || ps.length) { pago = 'POR REVISAR'; color = 'amarillo'; }
+    else if (o.status === 'ofrecido') { pago = 'OFRECIDO'; color = 'blanco'; }
+    else { pago = 'NO PAGADO'; color = 'blanco'; }
+    rows.push({ id: 'o:' + o.id, nombre: who(o), producto: String(o.items || '').toUpperCase(), monto: o.total || 0, pago, color, detalle: (ps.length ? det(ps, o.acc) : 'PEDIDO ' + cl(o.created_at) + ' · POR ' + (ACC[o.acc] || '')), fecha: o.created_at });
+  }
+  // pagos sin pedido registrado: una fila por clienta
+  const byC = {};
+  for (const p of pays) if (!used.has(p.id)) (byC[p.contact_id] = byC[p.contact_id] || []).push(p);
+  for (const [cid, ps] of Object.entries(byC)) {
+    const due = (ps.find((p) => p.total_due) || {}).total_due || 0;
+    const paid = ps.filter((p) => p.status !== 'por_revisar').reduce((a, p) => a + (p.amount || 0), 0);
+    const full = due ? paid >= due : paid > 0;
+    rows.push({ id: 'c:' + cid + ':' + ps[0].id, nombre: who(ps[0]), producto: '', monto: due || paid, pago: !paid ? 'POR REVISAR' : full ? 'PAGADO' : 'ABONADO ' + fmtMoney(paid), color: !paid ? 'amarillo' : full ? 'verde' : 'celeste', detalle: det(ps, ps[0].acc), fecha: ps[0].ts });
+  }
+  rows.sort((a, b) => a.fecha - b.fecha);
+  return rows;
+}
+
 async function importHistory(env, hours, opts = {}) {
   const since = now() - hours * 3600e3;
   const accs = (await env.DB.prepare("SELECT * FROM accounts WHERE COALESCE(platform, 'instagram') = 'instagram'").all()).results || [];
@@ -1506,7 +1548,7 @@ async function api(req, env, ctx, url) {
     return json(await openers(env, Math.min(60, Math.max(1, Number(url.searchParams.get('days')) || 30))));
   }
   if (path === '/api/settings' && method === 'GET') {
-    return json({ mp_set: !!env.MP_ACCESS_TOKEN, transfer_text: await getSetting(env, 'transfer_text', DEFAULT_TRANSFER), goal_min: await getSetting(env, 'goal_min', '10'),
+    return json({ export_url: isAdmin ? url.origin + '/export/ventas?key=' + (await exportKey(env)) : '', mp_set: !!env.MP_ACCESS_TOKEN, transfer_text: await getSetting(env, 'transfer_text', DEFAULT_TRANSFER), goal_min: await getSetting(env, 'goal_min', '10'),
       welcome_on: (await getSetting(env, 'welcome_on', '0')) === '1', welcome_gap_h: await getSetting(env, 'welcome_gap_h', '12'),
       replies: await Promise.all(REPLY_TYPES.map(async (t) => ({ ...t, text: await replyText(env, t.key) }))) });
   }
@@ -1634,6 +1676,11 @@ export default {
       if (url.pathname === '/oauth/start') return oauthStart(req, env, url);
       if (url.pathname === '/oauth/callback') return oauthCallback(req, env, url);
       if (url.pathname === '/privacidad') return new Response(PRIVACY_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      if (url.pathname === '/export/ventas') {
+        const k = await getSetting(env, 'export_key', '');
+        if (!k || url.searchParams.get('key') !== k) return new Response('no autorizado', { status: 403 });
+        return json({ rows: await ventasRows(env), at: now() });
+      }
       if (url.pathname.startsWith('/api/')) return await api(req, env, ctx, url);
       return new Response(CLIENT_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' } });
     } catch (e) {

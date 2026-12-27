@@ -804,6 +804,9 @@ async function viewSettings() {
       <label class="row" style="gap:8px;margin:6px 0"><input type="checkbox" id="wlon" style="width:auto" ${s.welcome_on ? 'checked' : ''}> <b>Activadas</b> <span class="small mute">(la de «problema» funciona siempre, como antes)</span></label>
       ${(s.replies || []).map((r) => `<div style="margin-top:14px"><b>${esc(r.title)}</b><div class="small mute">${esc(r.hint)}</div><textarea class="rpl" data-k="${esc(r.key)}" rows="4" placeholder="Escribe aquí la respuesta…">${esc(r.text || '')}</textarea></div>`).join('')}
       <div class="row" style="margin-top:10px"><span>Considerar conversación nueva después de</span><input id="wlgap" type="number" min="1" max="168" style="width:90px" value="${esc(s.welcome_gap_h || '12')}"><span>horas sin hablar</span><span class="grow"></span><button class="sec" id="opn">Ver cómo empiezan las conversaciones</button><button id="svwl">Guardar respuestas</button></div></div>
+    ${s.export_url ? `<div class="card" style="margin-bottom:14px"><h2>Planilla «Ventas fuera de live»</h2><p class="small mute">La pestaña VENTAS FUERA DE LIVE de la planilla CHILE se llena sola cada 5 minutos con los pedidos y pagos de APIMar. Se instala una sola vez:</p>
+      <ol class="small"><li>En la planilla, menú <b>Extensiones → Apps Script</b>.</li><li>Borra lo que haya y pega el código (botón de abajo).</li><li>Toca <b>Guardar</b> 💾, elige la función <b>instalar</b> arriba y toca <b>Ejecutar</b>.</li><li>Google pide permiso: <b>Revisar permisos → tu cuenta → Configuración avanzada → Ir al proyecto → Permitir</b>.</li></ol>
+      <button class="sec" id="cpgs">Copiar código para la planilla</button></div>` : ''}
     <div class="card" style="margin-bottom:14px"><h2>Mercado Pago</h2>${s.mp_set ? '<p style="color:var(--green)"><b>Conectado.</b> En cada chat está el botón «Mandar link de Mercado Pago».</p>' : '<p style="color:var(--red)"><b>No conectado.</b> Falta guardar la clave de Mercado Pago (MP_ACCESS_TOKEN) en Cloudflare.</p>'}</div>
     <div class="card" style="margin-bottom:14px"><h2>Datos de transferencia</h2><p class="small mute">Se mandan solos cuando la clienta elige «Transferencia».</p><textarea id="tr" rows="6" placeholder="Nombre, RUT, banco, tipo y número de cuenta, correo">${esc(s.transfer_text)}</textarea><p></p><button id="svtr">Guardar</button></div>
     <div class="card" style="margin-bottom:14px"><h2>Meta de respuesta</h2><p class="small mute">Si una clienta espera más que esto, al trabajador le aparece un aviso amarillo; al triple, rojo y te llega una alerta a ti.</p><div class="row"><input id="gm" type="number" min="1" max="240" style="width:110px" value="${esc(s.goal_min)}"><span>minutos</span><button id="svgm">Guardar</button></div></div>
@@ -880,6 +883,7 @@ async function viewSettings() {
     } catch (e) { toast(e.message); }
   };
   $('#svgm').onclick = async () => { await api('/api/settings', { goal_min: $('#gm').value }); toast('Meta guardada'); };
+  if ($('#cpgs')) $('#cpgs').onclick = () => { const code = document.getElementById('gs-tpl').content.textContent.replace('PEGAR_AQUI_EL_LINK_DE_AJUSTES', s.export_url); copy(code); };
   $('#svtr').onclick = async () => { await api('/api/settings', { transfer_text: $('#tr').value }); toast('Datos de transferencia guardados'); };
   $('#add').onclick = async () => { try { await api('/api/users', { name: $('#nn').value, username: $('#nu').value, password: $('#np').value, role: $('#nr').value }); toast('Usuario creado'); viewSettings(); } catch (e) { toast(e.message); } };
   document.querySelectorAll('[data-tg]').forEach((b) => b.onclick = async () => { await api('/api/users/' + b.dataset.tg + '/toggle', {}); viewSettings(); });
@@ -888,5 +892,43 @@ async function viewSettings() {
 
 start();
 </script>
+<template id="gs-tpl">// APIMar → pestaña «VENTAS FUERA DE LIVE»
+// Trae las ventas registradas en APIMar cada 5 minutos.
+// Solo escribe NOMBRE, PRODUCTO, monto, PAGO y REVISIÓN (y el ID escondido en la columna K).
+// INGRESO, EMBALAJE, WORD, ORDEN DE FLETE y COMPROBANTE quedan libres para llenarlas a mano.
+const APIMAR_URL = 'PEGAR_AQUI_EL_LINK_DE_AJUSTES';
+const HOJA = 'VENTAS FUERA DE LIVE';
+const COLORES = { verde: '#d8ead3', celeste: '#cfe2f3', amarillo: '#fff2cc', blanco: '#ffffff' };
+
+function instalar() {
+  ScriptApp.getProjectTriggers().forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('sincronizar').timeBased().everyMinutes(5).create();
+  sincronizar();
+}
+
+function sincronizar() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(HOJA);
+  if (!sh) throw new Error('No existe la pestaña ' + HOJA);
+  const res = UrlFetchApp.fetch(APIMAR_URL, { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('APIMar respondió ' + res.getResponseCode());
+  const rows = JSON.parse(res.getContentText()).rows || [];
+  const last = sh.getLastRow();
+  const ids = last > 1 ? sh.getRange(2, 11, last - 1, 1).getValues().map((r) => String(r[0])) : [];
+  let next = Math.max(last, 1) + 1;
+  rows.forEach((r) => {
+    let i = ids.indexOf(r.id);
+    let fila;
+    if (i &lt; 0) { fila = next++; ids.push(r.id); sh.getRange(fila, 11).setValue(r.id); }
+    else fila = i + 2;
+    sh.getRange(fila, 1, 1, 4).setValues([[r.nombre, r.producto, r.monto, r.pago]]);
+    sh.getRange(fila, 10).setValue(r.detalle);
+    sh.getRange(fila, 3).setNumberFormat('"$"#,##0');
+    sh.getRange(fila, 1, 1, 10).setBackground(COLORES[r.color] || '#ffffff')
+      .setBorder(true, true, true, true, true, true).setFontFamily('Arial').setFontSize(10)
+      .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true);
+    sh.getRange(fila, 10).setHorizontalAlignment('left');
+  });
+}
+</template>
 </body>
 </html>

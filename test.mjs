@@ -357,3 +357,16 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const ps = (await call('/api/contacts/man1')).d.payments;
   ok(ps.length === 2 && ps.reduce((a, p) => a + p.amount, 0) === 39990, 'dos abonos suman el total');
 }
+// ---- planilla ventas fuera de live ----
+{
+  const st = (await call('/api/settings')).d;
+  ok(st.export_url && st.export_url.includes('/export/ventas?key='), 'Ajustes entrega el link de la planilla');
+  ok((await call('/export/ventas?key=mala')).s === 403, 'sin la clave no entrega nada');
+  const key = st.export_url.split('key=')[1];
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at) VALUES ('o-man1', 'man1', '17841', 'Reloj armani', 39990, 'no_pagado', ?)").run(Date.now() - 3600e3);
+  const r = (await call('/export/ventas?key=' + key)).d.rows;
+  const row = r.find((x) => x.id === 'o:o-man1');
+  ok(row && row.nombre === 'ABONA' && row.producto === 'RELOJ ARMANI' && row.pago === 'PAGADO' && row.color === 'verde', 'fila de la planilla: usuario en mayúscula, producto y pagado (dos abonos completan): ' + JSON.stringify(row));
+  const r2 = r.find((x) => x.id.startsWith('c:trf2'));
+  ok(r2 && r2.pago.startsWith('ABONADO') && r2.color === 'celeste', 'abono sin pedido: ABONADO en celeste: ' + JSON.stringify(r2));
+}
