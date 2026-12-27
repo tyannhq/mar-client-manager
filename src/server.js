@@ -445,6 +445,10 @@ async function processEvent(env, accountId, ev) {
     .bind(ts, ts, ts, shown, contactId).run();
   contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(contactId).first();
 
+  // Si una clienta que compró manda sus datos de envío, quedan en la libreta
+  if (text && (/\d{1,2}\.?\d{3}\.?\d{3}\s?-?\s?[\dkK]\b/.test(text) || /9[\s.-]?\d{4}[\s.-]?\d{4}/.test(text) || text.split('\n').length >= 3)) {
+    try { await autoFicha(env, contactId); } catch (e) { /* más tarde */ }
+  }
   if (msg.quick_reply && msg.quick_reply.payload) {
     await handleQuickReply(env, contact, msg.quick_reply.payload);
     return;
@@ -797,8 +801,58 @@ async function handleMpWebhook(req, env, url) {
   const c = cid ? await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first() : null;
   if (oid && !due) await env.DB.prepare("UPDATE orders SET status = 'pagado', pay_method = 'mercadopago', review_note = ?, updated_at = ? WHERE id = ? AND status <> 'pagado'").bind('Pagado por Mercado Pago (' + pid + ')', now(), oid).run();
   if (c) await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(c.id).run();
+  if (c) { try { await autoFicha(env, c.id); } catch (e) { /* más tarde */ } }
   await addAlert(env, 'pago', 'Pago aprobado por Mercado Pago: ' + fmtMoney(amount) + (due && amount < due ? ' (abono de ' + fmtMoney(due) + ', falta ' + fmtMoney(due - amount) + ')' : '') + (c ? ' de ' + (c.username ? '@' + c.username : 'clienta') : '') + (oid ? '' : ' (revisa a qué pedido corresponde)'), 'pedidos');
   return new Response('ok');
+}
+
+// ---------- libreta de clientas: ficha automática ----------
+// Lee los datos de envío que la clienta mandó por el chat (mismo lector que usa la pantalla)
+function datosDesdeMensajes(msgs) {
+  const RUT = /\b\d{1,2}\.?\d{3}\.?\d{3}\s?-?\s?[\dkK]\b/, TEL = /(?:\+?56\s?)?9[\s.-]?\d{4}[\s.-]?\d{4}/, MAIL = /[\w.+-]+@[\w-]+\.[\w.]+/;
+  const DIR = /(\d{2,5}|depto|dpto|casa|torre|block|pasaje|psje|calle|avenida|\bav\b|villa|poblaci|sucursal|starken|#)/i;
+  const out = { rut: '', telefono: '', mail: '', nombre: '', direccion: '', comuna: '' };
+  const ins = msgs.filter((m) => m.direction === 'in' && m.text);
+  // el mensaje con más datos es el bloque de envío
+  let best = -1, bi = -1;
+  ins.forEach((m, i) => { const t = m.text; const sc = (RUT.test(t) ? 2 : 0) + (MAIL.test(t) ? 1 : 0) + (TEL.test(t) ? 1 : 0) + (t.split('\n').length > 2 ? 1 : 0); if (sc > best) { best = sc; bi = i; } });
+  if (bi < 0 || best < 2) return out;
+  const lines = (ins[bi].text.includes('\n') ? ins[bi].text.split('\n') : ins[bi].text.split(/[,;]/)).map((x) => x.replace(/^\s*(nombre|rut|tel[eé]fono|fono|celular|direcci[oó]n|destino|comuna|mail|correo|email)\s*[:.-]?\s*/i, '').trim()).filter(Boolean);
+  for (const l of lines) {
+    if (!out.mail && MAIL.test(l)) { out.mail = l.match(MAIL)[0]; continue; }
+    if (!out.rut && RUT.test(l) && l.replace(RUT, '').trim().length < 4) { out.rut = l.match(RUT)[0].replace(/\s/g, ''); continue; }
+    if (!out.telefono && TEL.test(l) && l.replace(TEL, '').replace(/\D/g, '').length < 3) { out.telefono = l.match(TEL)[0].replace(/[\s.-]/g, ''); continue; }
+    if (!out.direccion && DIR.test(l) && /[a-záéíóúñ]/i.test(l)) { out.direccion = l; continue; }
+    if (!out.nombre && /^[A-Za-zÁÉÍÓÚÑáéíóúñ'´ ]{5,60}$/.test(l) && l.trim().split(/\s+/).length >= 2 && l.trim().split(/\s+/).length <= 5) { out.nombre = l; continue; }
+    if (out.direccion && !out.comuna && /^[A-Za-zÁÉÍÓÚÑáéíóúñ ]{3,30}$/.test(l)) { out.comuna = l; continue; }
+  }
+  // comuna respondida después («¿comuna?» → «Las Condes»)
+  if (!out.comuna) {
+    const all = msgs.slice(); const qi = all.map((m, i) => (m.direction === 'out' && /comuna/i.test(m.text || '') ? i : -1)).filter((i) => i >= 0).pop();
+    if (qi !== undefined) { const a = all.slice(qi + 1).find((m) => m.direction === 'in' && /^[A-Za-zÁÉÍÓÚÑáéíóúñ ]{3,30}$/.test((m.text || '').trim())); if (a) out.comuna = a.text.trim(); }
+  }
+  return out;
+}
+
+// Toda clienta que compró (pedido o pago) y mandó sus datos queda en la libreta.
+// Si ya tenía ficha no se cambia sola: en el chat aparece «¿Deseas modificar los datos?».
+async function autoFicha(env, contactId) {
+  const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(contactId).first();
+  if (!c || isWa(c) || !c.username) return false;
+  const bought = await env.DB.prepare("SELECT 1 FROM orders WHERE contact_id = ? AND status NOT IN ('anulado', 'rechazado', 'ofrecido') UNION SELECT 1 FROM mp_payments WHERE contact_id = ? AND status IN ('aprobado', 'confirmado', 'por_revisar') LIMIT 1").bind(contactId, contactId).first();
+  if (!bought) return false;
+  const msgs = ((await env.DB.prepare('SELECT direction, text FROM messages WHERE contact_id = ? ORDER BY ts DESC LIMIT 200').bind(contactId).all()).results || []).reverse();
+  const g = datosDesdeMensajes(msgs);
+  if (!g.rut && !g.direccion && !g.telefono) return false;
+  const key = String(c.username).toLowerCase();
+  const old = await env.DB.prepare('SELECT * FROM clients WHERE ukey = ?').bind(key).first();
+  if (!old) {
+    await env.DB.prepare("INSERT OR IGNORE INTO clients (id, usuario, ukey, red, nombre, rut, telefono, direccion, comuna, mail, obs, origen, updated_at, updated_by) VALUES (?, ?, ?, 'Instagram', ?, ?, ?, ?, ?, ?, '', 'Automática (datos del chat)', ?, 'auto')")
+      .bind(uid(), c.username, key, g.nombre || c.name || '', g.rut, g.telefono, g.direccion, g.comuna, g.mail, now()).run();
+    return true;
+  }
+  // Si ya tenía ficha no se toca: en el chat se pregunta si se quieren modificar los datos
+  return false;
 }
 
 // ---------- transferencias que llegan a la cuenta de Mercado Pago ----------
@@ -853,6 +907,7 @@ async function matchTransfers(env) {
     }
     await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(pick.contact_id).run();
     await save('asignada', pick.id);
+    try { await autoFicha(env, pick.contact_id); } catch (e) { /* más tarde */ }
     const falta = due && paid < due ? due - paid : 0;
     await addAlert(env, 'pago', '✅ Transferencia verificada en Mercado Pago: ' + (pick.username ? '@' + pick.username : 'clienta') + ' pagó ' + fmtMoney(amount) + (falta ? ' (abono, falta ' + fmtMoney(falta) + ')' : ' (pago completo)') + ' · N° ' + p.id, 'bandeja');
     matched++;
@@ -979,6 +1034,13 @@ async function cron(env) {
   await ensureSchema(env);
   const t = now();
   try { await matchTransfers(env); } catch (e) { console.log('transferencias', e && e.message); }
+  // Libreta: clientas que compraron y todavía no tienen ficha (la primera vez revisa 60 días; después, 2 días)
+  try {
+    const span = (await getSetting(env, 'ficha_backfill_v1', '')) ? 2 : 60;
+    const buyers = ((await env.DB.prepare("SELECT DISTINCT k.id FROM contacts k LEFT JOIN clients f ON f.ukey = LOWER(k.username) WHERE k.username IS NOT NULL AND (f.id IS NULL OR f.rut IS NULL OR f.rut = '' OR f.direccion IS NULL OR f.direccion = '') AND (k.id IN (SELECT contact_id FROM orders WHERE updated_at > ?) OR k.id IN (SELECT contact_id FROM mp_payments WHERE ts > ?)) LIMIT 40").bind(t - span * 86400e3, t - span * 86400e3).all()).results) || [];
+    for (const b of buyers) await autoFicha(env, b.id);
+    if (span === 60) await setSetting(env, 'ficha_backfill_v1', '1');
+  } catch (e) { console.log('fichas', e && e.message); }
   // 1) Pedidos sin pagar: recordatorio a las 20 h (dentro de la ventana de 24 h de Instagram)
   const pend = await env.DB.prepare("SELECT o.*, c.username, c.last_in_at, c.id AS cid, c.account_id AS cacc, c.waiting_since FROM orders o JOIN contacts c ON c.id = o.contact_id WHERE o.status = 'no_pagado'").all();
   for (const o of pend.results || []) {
@@ -1223,6 +1285,7 @@ async function api(req, env, ctx, url) {
     await env.DB.prepare("INSERT INTO mp_payments (id, contact_id, amount, status, ts, kind, ref, total_due) VALUES (?, ?, ?, 'confirmado', ?, ?, ?, ?)")
       .bind('man:' + uid(), c.id, amount, now(), kind, String(body.ref || '').slice(0, 80) || null, num(body.total)).run();
     await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(c.id).run();
+    try { await autoFicha(env, c.id); } catch (e) { /* se intenta de nuevo más tarde */ }
     return json({ ok: true });
   }
   const mPay = path.match(/^\/api\/payments\/([^/]+)\/confirm$/);
@@ -1317,6 +1380,7 @@ async function api(req, env, ctx, url) {
     await env.DB.prepare('INSERT INTO orders (id, contact_id, account_id, items, total, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(uid(), c.id, c.account_id, items, total, status, me.id, now(), now()).run();
     await env.DB.prepare("UPDATE contacts SET tag = ? WHERE id = ?").bind(body.paid ? 'pago' : 'compra', c.id).run();
+    try { await autoFicha(env, c.id); } catch (e) { /* la ficha se intenta de nuevo más tarde */ }
     return json({ ok: true });
   }
 
@@ -1447,13 +1511,18 @@ async function api(req, env, ctx, url) {
     const rows = await env.DB.prepare('SELECT * FROM clients ORDER BY ukey').all();
     return json({ clients: rows.results || [] });
   }
+  const mRev = path.match(/^\/api\/clients\/([^/]+)\/revisada$/);
+  if (mRev && method === 'POST') {
+    await env.DB.prepare("UPDATE clients SET origen = 'Automática · revisada', updated_at = ?, updated_by = ? WHERE id = ?").bind(now(), me.id, decodeURIComponent(mRev[1])).run();
+    return json({ ok: true });
+  }
   if (path === '/api/clients' && method === 'POST') {
     const c = cleanClient(body);
     if (!c.usuario && !c.nombre) return bad('Falta el usuario o el nombre');
     const key = (c.usuario || c.nombre).toLowerCase().replace(/^@/, '').trim();
     const old = body.id ? await env.DB.prepare('SELECT id FROM clients WHERE id = ?').bind(body.id).first() : await env.DB.prepare('SELECT id FROM clients WHERE ukey = ?').bind(key).first();
     try {
-      if (old) await env.DB.prepare('UPDATE clients SET usuario=?, ukey=?, red=?, nombre=?, rut=?, telefono=?, direccion=?, comuna=?, mail=?, obs=?, updated_at=?, updated_by=? WHERE id=?')
+      if (old) await env.DB.prepare("UPDATE clients SET usuario=?, ukey=?, red=?, nombre=?, rut=?, telefono=?, direccion=?, comuna=?, mail=?, obs=?, updated_at=?, updated_by=?, origen = CASE WHEN origen = 'Automática (datos del chat)' THEN 'Automática · revisada' ELSE origen END WHERE id=?")
         .bind(c.usuario, key, c.red, c.nombre, c.rut, c.telefono, c.direccion, c.comuna, c.mail, c.obs, now(), me.id, old.id).run();
       else await env.DB.prepare('INSERT INTO clients (id, usuario, ukey, red, nombre, rut, telefono, direccion, comuna, mail, obs, origen, updated_at, updated_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .bind(uid(), c.usuario, key, c.red, c.nombre, c.rut, c.telefono, c.direccion, c.comuna, c.mail, c.obs, c.origen || 'Agregada en el sistema', now(), me.id).run();

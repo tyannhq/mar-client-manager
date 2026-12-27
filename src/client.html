@@ -429,15 +429,24 @@ function fichaPrompt(d) {
   if (isWa(d.contact)) return '';
   const g = datosDesdeMensajes(d.messages);
   const n = ['nombre', 'rut', 'telefono', 'direccion', 'mail'].filter((k) => g[k]).length;
-  if (n < 3) return '';
-  const f = d.ficha;
-  const nuevos = ['nombre', 'rut', 'telefono', 'direccion', 'comuna', 'mail'].filter((k) => g[k] && !(f && f[k]));
-  if (!nuevos.length) return '';
+  if (n < 2) return '';
   if (localStorage.getItem('noficha:' + d.contact.id) === JSON.stringify(g)) return '';
+  const f = d.ficha;
   const L = { nombre: 'Nombre', rut: 'RUT', telefono: 'Teléfono', direccion: 'Dirección', comuna: 'Comuna', mail: 'Mail' };
-  return `<div class="card blk" style="border-color:#c2557a;background:#fff5f8"><h2>📦 Mandó sus datos de envío</h2><div class="small" style="margin-bottom:6px">¿Deseas guardar la ficha de esta clienta?</div>
-    ${Object.keys(L).filter((k) => g[k]).map((k) => `<div class="small"><span class="mute">${L[k]}:</span> <b>${esc(g[k])}</b></div>`).join('')}
-    <div class="row" style="gap:6px;margin-top:8px"><button class="green" id="fp-si">Sí, guardar ficha</button><button class="sec" id="fp-no">No</button></div></div>`;
+  const norm = (v) => String(v || '').toLowerCase().replace(/[\s.\-+#,]/g, '');
+  const box = (title, sub, body, si, no) => `<div class="card blk" style="border-color:#c2557a;background:#fff5f8"><h2>${title}</h2><div class="small" style="margin-bottom:6px">${sub}</div>${body}
+    <div class="row" style="gap:6px;margin-top:8px"><button class="green" id="fp-si">${si}</button><button class="sec" id="fp-no">${no}</button></div></div>`;
+  const list = (ks) => ks.map((k) => `<div class="small"><span class="mute">${L[k]}:</span> <b>${esc(g[k])}</b></div>`).join('');
+  // 1) No tiene ficha: ¿guardarla?
+  if (!f) return box('📦 Mandó sus datos de envío', '¿Deseas guardar la ficha de esta clienta?', list(Object.keys(L).filter((k) => g[k])), 'Sí, guardar ficha', 'No');
+  // 2) Ya tiene ficha, pero mandó datos distintos o nuevos: ¿modificarla?
+  const cambia = Object.keys(L).filter((k) => g[k] && f[k] && norm(g[k]) !== norm(f[k]) && !(k === 'nombre'));
+  const nuevos = Object.keys(L).filter((k) => g[k] && !f[k]);
+  if (cambia.length || nuevos.length) return box('📦 Esta clienta ya tiene ficha, pero mandó datos ' + (cambia.length ? 'distintos' : 'nuevos'), '¿Deseas modificar los datos de su ficha?',
+    cambia.map((k) => `<div class="small"><span class="mute">${L[k]}:</span> <b>${esc(g[k])}</b> <span class="mute">(antes: ${esc(f[k])})</span></div>`).join('') + list(nuevos), 'Sí, modificar datos', 'No');
+  // 3) Se guardó sola al comprar: ¿está bien?
+  if (f.origen === 'Automática (datos del chat)') return box('📦 Ficha guardada automáticamente', 'Como compró, la agregué al listado de clientas con los datos que mandó. ¿Está bien?', list(Object.keys(L).filter((k) => f[k]).map((k) => (g[k] = f[k], k))), 'Sí, está bien', 'Editar');
+  return '';
 }
 function renderSide(d) {
   const s = $('#side'); if (!s) return;
@@ -462,7 +471,10 @@ function renderSide(d) {
     });
   });
   if ($('#fp-no')) $('#fp-no').onclick = () => { localStorage.setItem('noficha:' + d.contact.id, JSON.stringify(datosDesdeMensajes(d.messages))); renderSide(d); };
-  if ($('#fp-si')) $('#fp-si').onclick = () => { const g = datosDesdeMensajes(d.messages); const base = d.ficha || { usuario: d.contact.username || '', nombre: d.contact.name || '', red: 'Instagram' }; const m = Object.assign({}, base); for (const k of Object.keys(g)) if (g[k] && !m[k]) m[k] = g[k]; clientModal(m, () => openChat(d.contact.id, true)); };
+  if ($('#fp-si') && d.ficha && d.ficha.origen === 'Automática (datos del chat)' && /está bien/.test($('#fp-si').textContent)) {
+    $('#fp-si').onclick = async () => { await api('/api/clients/' + encodeURIComponent(d.ficha.id) + '/revisada', {}); toast('Ficha revisada'); openChat(d.contact.id, true); };
+    $('#fp-no').onclick = () => clientModal(d.ficha, () => openChat(d.contact.id, true));
+  } else if ($('#fp-si')) $('#fp-si').onclick = () => { const g = datosDesdeMensajes(d.messages); const base = d.ficha || { usuario: d.contact.username || '', nombre: d.contact.name || '', red: 'Instagram' }; const m = Object.assign({}, base); for (const k of Object.keys(g)) if (g[k] && (d.ficha ? k !== 'nombre' || !m[k] : !m[k])) m[k] = g[k]; clientModal(m, () => openChat(d.contact.id, true)); };
   document.querySelectorAll('[data-pok],[data-pno]').forEach((b) => b.onclick = async () => {
     const no = !!b.dataset.pno; const pid = b.dataset.pok || b.dataset.pno;
     if (no) { await api('/api/payments/' + encodeURIComponent(pid) + '/confirm', { no: true }); toast('Marcado: el pago no llegó'); openChat(d.contact.id, true); loadList(); return; }

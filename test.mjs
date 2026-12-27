@@ -443,3 +443,22 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(bodies.length && !bodies.some((b) => b.includes('HUMAN_AGENT')), 'dentro de 24 h: envío normal sin etiqueta');
   globalThis.fetch = prev;
 }
+// ---- libreta: ficha automática de clientas que compraron ----
+{
+  const T = Date.now();
+  db.prepare("INSERT INTO contacts (id, account_id, username, name, last_msg_at, last_in_at, hist_tried) VALUES ('fa1', '17841', 'Rocio.Fa', 'Rocío', ?, ?, 1)").run(T, T);
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, last_in_at, hist_tried) VALUES ('fa2', '17841', 'solo.mira', ?, ?, 1)").run(T, T);
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at, updated_at) VALUES ('o-fa1', 'fa1', '17841', 'Polerón', 25990, 'no_pagado', ?, ?)").run(T, T);
+  const send = async (from, mid, text) => { const body = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id: from }, recipient: { id: '17841' }, timestamp: Date.now(), message: { mid, text } }] }] });
+    await W.fetch(new Request('https://x/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': 'sha256=' + crypto.createHmac('sha256', 'secreto').update(body).digest('hex') } }), env, ctx); await Promise.all(ctx.w); ctx.w = []; };
+  const datos = 'Rocío Fuentes Soto\n17.654.321-5\n+56 9 8765 4321\nLos Aromos 1234 depto 52\nMaipú\nrocio@mail.com';
+  await send('fa1', 'mid-fa1', datos);
+  await send('fa2', 'mid-fa2', datos);
+  const f = db.prepare("SELECT * FROM clients WHERE ukey = 'rocio.fa'").get();
+  ok(f && f.rut === '17.654.321-5' && /Aromos 1234/.test(f.direccion) && f.mail === 'rocio@mail.com' && f.origen.startsWith('Automática'), 'clienta que compró y mandó sus datos queda en la libreta: ' + JSON.stringify(f && { rut: f.rut, dir: f.direccion, com: f.comuna }));
+  ok(!db.prepare("SELECT id FROM clients WHERE ukey = 'solo.mira'").get(), 'quien no ha comprado no se agrega sola');
+  db.prepare("UPDATE clients SET direccion = 'Escrita a mano 1', comuna = '' WHERE ukey = 'rocio.fa'").run();
+  await send('fa1', 'mid-fa1b', 'Hola\nmi comuna es\nMaipú y el rut 17.654.321-5');
+  const f2 = db.prepare("SELECT * FROM clients WHERE ukey = 'rocio.fa'").get();
+  ok(f2.direccion === 'Escrita a mano 1', 'no reemplaza lo escrito a mano');
+}
