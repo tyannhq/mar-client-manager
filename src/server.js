@@ -1168,7 +1168,7 @@ async function api(req, env, ctx, url) {
 }
 
 // ---------- suscripción a mensajes nuevos (webhook) ----------
-// Suscribe la cuenta de Instagram y su página de Facebook a «messages» y deja el detalle de qué respondió Meta.
+// Suscribe la cuenta de Instagram a «messages» e instala la app en su página de Facebook y deja el detalle de qué respondió Meta.
 async function subscribeAccount(env, acc, token) {
   const steps = []; let ok = false; let pageId = acc.page_id || null;
   try {
@@ -1181,7 +1181,9 @@ async function subscribeAccount(env, acc, token) {
     if (!pg) steps.push('página de Facebook: no aparece entre las páginas del permiso');
     else {
       pageId = pg.id;
-      await igFetch('/' + pg.id + '/subscribed_apps?subscribed_fields=messages,messaging_postbacks', pg.access_token || token, { method: 'POST' });
+      // Para Instagram basta con que la página tenga la app instalada: «messages» de la página es de Messenger y pide pages_messaging.
+      // Los mensajes de Instagram llegan por la suscripción de la app al objeto «instagram».
+      await igFetch('/' + pg.id + '/subscribed_apps?subscribed_fields=feed', pg.access_token || token, { method: 'POST' });
       const chk = await igFetch('/' + pg.id + '/subscribed_apps', pg.access_token || token).catch(() => ({}));
       const me = (chk.data || []).find((x) => String(x.id) === String(IGID(env)));
       steps.push('página ' + (pg.name || pg.id) + (me ? ' suscrita (' + ((me.subscribed_fields || []).join(', ') || 'sin campos') + ')' : ' suscrita'));
