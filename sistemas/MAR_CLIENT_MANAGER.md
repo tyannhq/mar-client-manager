@@ -94,3 +94,4 @@ Bandeja de mensajes y ventas de Fashion Store by Mar.
 - Clienta en las dos cuentas (mismo usuario de Instagram): la lista muestra «Dos cuentas · reciente: …», el chat muestra cuál es la conversación más reciente con un botón para abrir el chat de la otra cuenta, y los pedidos de ambas cuentas aparecen juntos indicando por cuál se hicieron.
 - Arreglado: en chats de Instagram los mensajes enviados desde la app decían «Desde WhatsApp»; y los mensajes enviados desde el sistema salían repetidos cuando llegaba la copia de Instagram (se limpian los repetidos ya guardados).
 - Traer chats ahora permite 3 meses, 6 meses o 1 año, y al terminar completa el usuario de Instagram de las clientas que no lo tenían (necesario para reconocerlas en las dos cuentas). Muestra cuántas clientas tienen chat con las dos cuentas.
+- Las cuentas se muestran con su nombre (Fashion Store BR = @fashionstorevr, Fashionist by Mar = @fashionistbymar) y la bandeja tiene filtro por cuenta.

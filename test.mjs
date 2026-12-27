@@ -273,3 +273,10 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(r2.left === 0, 'no vuelve a preguntar por los que Meta no entrega');
   globalThis.fetch = prev;
 }
+// ---- filtro por cuenta ----
+{
+  const a = (await call('/api/contacts?acc=fashionistbymar')).d.contacts;
+  ok(a.length > 0 && a.every((c) => c.account_username === 'fashionistbymar'), 'filtro: solo chats de Fashionist by Mar');
+  const b = (await call('/api/contacts?acc=fashionstorevr')).d.contacts;
+  ok(b.length > 0 && b.every((c) => c.account_username === 'fashionstorevr'), 'filtro: solo chats de Fashion Store BR');
+}

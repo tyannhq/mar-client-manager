@@ -951,11 +951,13 @@ async function api(req, env, ctx, url) {
     const q = '%' + (url.searchParams.get('q') || '').toLowerCase() + '%';
     let where = '(LOWER(COALESCE(c.username, \'\')) LIKE ? OR LOWER(COALESCE(c.name, \'\')) LIKE ?)';
     where += url.searchParams.get('canal') === 'whatsapp' ? " AND c.platform = 'whatsapp'" : " AND COALESCE(c.platform, 'instagram') <> 'whatsapp'";
+    const accF = url.searchParams.get('acc') || '';
+    if (accF) where += ' AND LOWER(COALESCE(a.username, \'\')) = ?';
     if (filter === 'sin_responder') where += ' AND c.waiting_since IS NOT NULL';
     else if (['pregunta', 'compra', 'pago', 'problema'].includes(filter)) where += ' AND c.tag = \'' + filter + '\'';
     // La misma clienta (mismo usuario de Instagram) puede tener chat con las dos cuentas de la tienda
     const twin = "FROM contacts c2 LEFT JOIN accounts a2 ON a2.id = c2.account_id WHERE c.username IS NOT NULL AND c.username <> '' AND LOWER(c2.username) = LOWER(c.username) AND c2.account_id <> c.account_id ORDER BY c2.last_msg_at DESC LIMIT 1";
-    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(q, q).all();
+    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(...(accF ? [q, q, accF.toLowerCase()] : [q, q])).all();
     return json({ contacts: rows.results || [] });
   }
   const mContact = path.match(/^\/api\/contacts\/([^/]+)$/);
