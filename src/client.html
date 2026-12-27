@@ -677,6 +677,7 @@ async function viewOrders() {
     return `<div class="ord ${risk ? 'risk' : ''}"><div class="row"><b class="grow">${esc(o.username ? '@' + o.username : (o.name || 'Clienta'))}</b><b>${money(o.pay_method === 'tarjeta' ? Math.round(o.total * 1.05) : o.total)}</b></div>
       <div class="small">${esc(o.items)}</div><div class="small mute">escribe a ${esc(acct(o.account_username))} · ${o.pay_method ? esc(o.pay_method) : 'sin método aún'} · ${ago(o.updated_at || o.created_at)}</div>
       ${risk ? '<div class="small" style="color:var(--red);font-weight:700">Venta en riesgo: más de 2 días sin pagar</div>' : ''}
+      ${o.paid_amt && o.status !== 'pagado' ? `<div class="small" style="background:#cfe2f3;border-radius:6px;padding:3px 6px;margin-top:4px">🟡 Abonó ${money(o.paid_amt)} · falta ${money(Math.max(0, (o.total || 0) - o.paid_amt))}</div>` : ''}
       ${o.reminder_sent ? '<div class="small mute">Recordatorio automático enviado</div>' : ''}
       ${o.status === 'pagado' ? `<div class="small mute">Confirmado por ${esc(o.reviewed_by_name || '')} ${o.review_note ? '· ' + esc(o.review_note) : ''}</div>${preHtml(o)}` : ''}
       <div class="row" style="margin-top:8px;gap:6px">

@@ -462,3 +462,14 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const f2 = db.prepare("SELECT * FROM clients WHERE ukey = 'rocio.fa'").get();
   ok(f2.direccion === 'Escrita a mano 1', 'no reemplaza lo escrito a mano');
 }
+// ---- abono sobre pedido ofrecido: pasa a Pedidos ----
+{
+  const T = Date.now();
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, last_in_at, hist_tried) VALUES ('ofr1', '17841', 'javi.ofr', ?, ?, 1)").run(T, T);
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at, updated_at) VALUES ('o-ofr1', 'ofr1', '17841', 'Reloj', 135000, 'ofrecido', ?, ?)").run(T - 60e3, T - 60e3);
+  await call('/api/contacts/ofr1/payment', { kind: 'transferencia', amount: '30000', total: '135000' });
+  const o = (await call('/api/orders')).d.orders.find((x) => x.id === 'o-ofr1');
+  ok(o && o.status === 'no_pagado' && o.paid_amt === 30000, 'abono sobre pedido ofrecido: aparece en Pedidos con lo abonado: ' + JSON.stringify(o && { st: o.status, p: o.paid_amt }));
+  await call('/api/contacts/ofr1/payment', { kind: 'transferencia', amount: '105000', total: '135000' });
+  ok(db.prepare("SELECT status FROM orders WHERE id = 'o-ofr1'").get().status === 'pagado', 'con el resto pagado queda como pagado');
+}

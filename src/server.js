@@ -801,9 +801,29 @@ async function handleMpWebhook(req, env, url) {
   const c = cid ? await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first() : null;
   if (oid && !due) await env.DB.prepare("UPDATE orders SET status = 'pagado', pay_method = 'mercadopago', review_note = ?, updated_at = ? WHERE id = ? AND status <> 'pagado'").bind('Pagado por Mercado Pago (' + pid + ')', now(), oid).run();
   if (c) await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(c.id).run();
+  try { await linkPayment(env, pid); } catch (e) { /* más tarde */ }
   if (c) { try { await autoFicha(env, c.id); } catch (e) { /* más tarde */ } }
   await addAlert(env, 'pago', 'Pago aprobado por Mercado Pago: ' + fmtMoney(amount) + (due && amount < due ? ' (abono de ' + fmtMoney(due) + ', falta ' + fmtMoney(due - amount) + ')' : '') + (c ? ' de ' + (c.username ? '@' + c.username : 'clienta') : '') + (oid ? '' : ' (revisa a qué pedido corresponde)'), 'pedidos');
   return new Response('ok');
+}
+
+// ---------- un pago mueve su pedido ----------
+// Une el pago con el pedido de la clienta (si no lo tenía) y actualiza el estado:
+// pagó todo → «pagado»; abonó → «no pagado» (con saldo pendiente), así aparece en la pestaña Pedidos.
+async function linkPayment(env, paymentId) {
+  const p = await env.DB.prepare('SELECT * FROM mp_payments WHERE id = ?').bind(paymentId).first();
+  if (!p || !p.contact_id || !['aprobado', 'confirmado'].includes(p.status)) return;
+  let o = p.order_id ? await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(p.order_id).first() : null;
+  if (!o) {
+    o = await env.DB.prepare("SELECT * FROM orders WHERE contact_id = ? AND status IN ('ofrecido', 'no_pagado', 'por_revisar') AND created_at <= ? ORDER BY created_at DESC").bind(p.contact_id, p.ts + 3600e3).first();
+    if (!o) return;
+    await env.DB.prepare('UPDATE mp_payments SET order_id = ? WHERE id = ?').bind(o.id, p.id).run();
+  }
+  if (['pagado', 'anulado', 'rechazado'].includes(o.status)) return;
+  const sum = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM mp_payments WHERE order_id = ? AND status IN ('aprobado', 'confirmado')").bind(o.id).first();
+  const paid = (sum && sum.s) || 0;
+  if (o.total && paid >= o.total) await env.DB.prepare("UPDATE orders SET status = 'pagado', pay_method = COALESCE(pay_method, ?), updated_at = ? WHERE id = ?").bind(p.kind || 'transferencia', now(), o.id).run();
+  else if (paid > 0 && o.status !== 'no_pagado') await env.DB.prepare("UPDATE orders SET status = 'no_pagado', updated_at = ? WHERE id = ?").bind(now(), o.id).run();
 }
 
 // ---------- libreta de clientas: ficha automática ----------
@@ -907,6 +927,7 @@ async function matchTransfers(env) {
     }
     await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(pick.contact_id).run();
     await save('asignada', pick.id);
+    try { await linkPayment(env, pick.id); } catch (e) { /* más tarde */ }
     try { await autoFicha(env, pick.contact_id); } catch (e) { /* más tarde */ }
     const falta = due && paid < due ? due - paid : 0;
     await addAlert(env, 'pago', '✅ Transferencia verificada en Mercado Pago: ' + (pick.username ? '@' + pick.username : 'clienta') + ' pagó ' + fmtMoney(amount) + (falta ? ' (abono, falta ' + fmtMoney(falta) + ')' : ' (pago completo)') + ' · N° ' + p.id, 'bandeja');
@@ -1034,6 +1055,14 @@ async function cron(env) {
   await ensureSchema(env);
   const t = now();
   try { await matchTransfers(env); } catch (e) { console.log('transferencias', e && e.message); }
+  // Una vez: pagos ya registrados que no movieron su pedido (por ejemplo, un abono sobre un pedido «ofrecido»)
+  if (!(await getSetting(env, 'link_pay_v1', ''))) {
+    try {
+      const ps = ((await env.DB.prepare("SELECT id FROM mp_payments WHERE status IN ('aprobado', 'confirmado') AND ts > ?").bind(t - 60 * 86400e3).all()).results) || [];
+      for (const x of ps) await linkPayment(env, x.id);
+      await setSetting(env, 'link_pay_v1', '1');
+    } catch (e) { console.log('pagos-pedidos', e && e.message); }
+  }
   // Libreta: clientas que compraron y todavía no tienen ficha (la primera vez revisa 60 días; después, 2 días)
   try {
     const span = (await getSetting(env, 'ficha_backfill_v1', '')) ? 2 : 60;
@@ -1282,8 +1311,10 @@ async function api(req, env, ctx, url) {
     const num = (v) => (v ? Math.round(Number(String(v).replace(/[^0-9]/g, ''))) || null : null);
     const amount = num(body.amount); if (!amount) return bad('Escribe cuánto pagó');
     const kind = ['transferencia', 'mercadopago', 'efectivo', 'tarjeta'].includes(body.kind) ? body.kind : 'transferencia';
+    const manId = 'man:' + uid();
     await env.DB.prepare("INSERT INTO mp_payments (id, contact_id, amount, status, ts, kind, ref, total_due) VALUES (?, ?, ?, 'confirmado', ?, ?, ?, ?)")
-      .bind('man:' + uid(), c.id, amount, now(), kind, String(body.ref || '').slice(0, 80) || null, num(body.total)).run();
+      .bind(manId, c.id, amount, now(), kind, String(body.ref || '').slice(0, 80) || null, num(body.total)).run();
+    await linkPayment(env, manId);
     await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(c.id).run();
     try { await autoFicha(env, c.id); } catch (e) { /* se intenta de nuevo más tarde */ }
     return json({ ok: true });
@@ -1293,6 +1324,7 @@ async function api(req, env, ctx, url) {
     const st = body.no ? 'no_llego' : 'confirmado';
     const num = (v) => (v ? Math.round(Number(String(v).replace(/[^0-9]/g, ''))) || null : null);
     await env.DB.prepare("UPDATE mp_payments SET status = ?, amount = COALESCE(?, amount), total_due = COALESCE(?, total_due) WHERE id = ? AND kind = 'transferencia'").bind(st, num(body.amount), num(body.total), decodeURIComponent(mPay[1])).run();
+    if (st === 'confirmado') await linkPayment(env, decodeURIComponent(mPay[1]));
     return json({ ok: true });
   }
   const mMp = path.match(/^\/api\/contacts\/([^/]+)\/mp-link$/);
@@ -1386,7 +1418,7 @@ async function api(req, env, ctx, url) {
 
   // Pedidos
   if (path === '/api/orders') {
-    const rows = await env.DB.prepare("SELECT o.*, c.username, c.name, a.username AS account_username, u.name AS created_by_name, r.name AS reviewed_by_name, f.id AS f_id, f.nombre AS f_nombre, f.rut AS f_rut, f.telefono AS f_telefono, f.direccion AS f_direccion, f.comuna AS f_comuna, f.mail AS f_mail, f.obs AS f_obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = o.account_id LEFT JOIN users u ON u.id = o.created_by LEFT JOIN users r ON r.id = o.reviewed_by LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status IN ('no_pagado','por_revisar','pagado') ORDER BY o.updated_at DESC LIMIT 300").all();
+    const rows = await env.DB.prepare("SELECT o.*, c.username, c.name, a.username AS account_username, u.name AS created_by_name, r.name AS reviewed_by_name, f.id AS f_id, f.nombre AS f_nombre, f.rut AS f_rut, f.telefono AS f_telefono, f.direccion AS f_direccion, f.comuna AS f_comuna, (SELECT COALESCE(SUM(p.amount), 0) FROM mp_payments p WHERE p.order_id = o.id AND p.status IN ('aprobado', 'confirmado')) AS paid_amt, f.mail AS f_mail, f.obs AS f_obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = o.account_id LEFT JOIN users u ON u.id = o.created_by LEFT JOIN users r ON r.id = o.reviewed_by LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status IN ('no_pagado','por_revisar','pagado') ORDER BY o.updated_at DESC LIMIT 300").all();
     return json({ orders: rows.results || [] });
   }
   // Anular un pedido (repetido o registrado por error): sale de la planilla
