@@ -1255,6 +1255,20 @@ async function api(req, env, ctx, url) {
     return json({ orders: rows.results || [] });
   }
   // Anular un pedido (repetido o registrado por error): sale de la planilla
+  // Prueba de Mercado Pago: qué cuenta es y cómo aparecen los últimos pagos recibidos (sin datos personales)
+  if (path === '/api/mp-check' && method === 'POST') {
+    if (!isAdmin) return bad('Solo la administradora', 403);
+    if (!env.MP_ACCESS_TOKEN) return bad('Falta la clave MP_ACCESS_TOKEN en Cloudflare');
+    try {
+      const u = await mpFetch(env, '/users/me');
+      let pays = [];
+      try {
+        const sr = await mpFetch(env, '/v1/payments/search?sort=date_created&criteria=desc&limit=15&range=date_created&begin_date=NOW-14DAYS&end_date=NOW');
+        pays = (sr.results || []).map((p) => ({ fecha: p.date_created, monto: p.transaction_amount, estado: p.status, tipo: p.payment_type_id, metodo: p.payment_method_id, operacion: p.operation_type, desc: String(p.description || '').slice(0, 40), nuestro: !!p.external_reference }));
+      } catch (e) { pays = [{ error: e.message }]; }
+      return json({ ok: true, cuenta: { id: u.id, apodo: u.nickname, pais: u.site_id }, pagos: pays });
+    } catch (e) { return bad('Mercado Pago no aceptó la clave: ' + e.message); }
+  }
   const mCan = path.match(/^\/api\/orders\/([^/]+)\/anular$/);
   if (mCan && method === 'POST') {
     if (!isAdmin) return bad('Solo la administradora anula pedidos', 403);
