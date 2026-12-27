@@ -99,6 +99,8 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(!seen.some((u) => u.includes('messages.limit')), 'no anida los mensajes dentro de la lista de chats');
   const c5 = (await call('/api/contacts/555')).d; ok(c5.messages.length === 2 && c5.contact.waiting_since && c5.contact.tag === 'pregunta', 'chat importado: 2 mensajes de hoy, esperando y con etiqueta');
   const r2 = (await call('/api/import-history', { hours: 48 })).d; ok(r2.convs === 0 && r2.upToDate === 1, 'segunda vuelta: el chat ya está al día');
+  const rm = (await call('/api/import-history', { hours: 720 })).d; ok(rm.msgs === 1 && (await call('/api/contacts/555')).d.messages.length === 3, 'al pedir el último mes trae lo más antiguo de un chat que ya estaba: ' + JSON.stringify(rm));
+  const rm2 = (await call('/api/import-history', { hours: 720 })).d; ok(rm2.msgs === 0 && rm2.upToDate === 1, 'el mes ya quedó completo y no se vuelve a pedir');
   // error detallado
   const old = globalThis.fetch; globalThis.fetch = async (u, o) => String(u).includes('/conversations') ? new Response(JSON.stringify({ error: { message: 'Permiso faltante' } }), { status: 403 }) : old(u, o);
   const r3 = (await call('/api/import-history', { hours: 48 })).d; ok(r3.errors[0] === '@fashionstorevr · lista de chats: Permiso faltante', 'devuelve el error con la cuenta y el paso');

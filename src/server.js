@@ -115,6 +115,7 @@ const MIGRATIONS = [
   "ALTER TABLE contacts ADD COLUMN platform TEXT DEFAULT 'instagram'",
   'ALTER TABLE contacts ADD COLUMN phone TEXT',
   'ALTER TABLE accounts ADD COLUMN page_id TEXT',
+  'ALTER TABLE contacts ADD COLUMN hist_from INTEGER',
 ];
 // Las clientas de WhatsApp llevan id «wa:<número>» y platform = 'whatsapp'
 const isWa = (c) => !!c && (c.platform === 'whatsapp' || String(c.id || '').startsWith('wa:'));
@@ -488,22 +489,27 @@ async function importConversation(env, acc, cv, since, budget, token) {
   const other = ((cv.participants && cv.participants.data) || []).find((x) => String(x.id) !== String(acc.id) && x.username !== acc.username);
   if (!other) return { skip: 'sin_clienta' };
   const cid = String(other.id);
-  const prev = await env.DB.prepare('SELECT last_msg_at FROM contacts WHERE id = ?').bind(cid).first();
-  // Si ya tenemos el último mensaje de este chat, no se vuelve a pedir (así cada vuelta avanza)
-  if (prev && prev.last_msg_at && prev.last_msg_at >= Date.parse(cv.updated_time) - 1000) return { skip: 'al_dia' };
+  const prev = await env.DB.prepare('SELECT last_msg_at, hist_from FROM contacts WHERE id = ?').bind(cid).first();
+  // Si ya tenemos el último mensaje y la historia hasta la fecha pedida, no se vuelve a pedir (así cada vuelta avanza)
+  if (prev && prev.last_msg_at && prev.last_msg_at >= Date.parse(cv.updated_time) - 1000 && prev.hist_from && prev.hist_from <= since) return { skip: 'al_dia' };
 
   // Mensajes del chat: vienen del más nuevo al más viejo; se corta al salir de la ventana pedida
   const list = [];
   let next = '/' + cv.id + '/messages?fields=id,created_time,from,to,message';
   let limit = 20, pages = 0;
-  while (next && pages < 5) {
+  while (next && pages < 15) {
     pages++;
     const r = await igPage(next, token || acc.token, limit, budget); limit = r.limit;
     let old = false;
     for (const m of r.d.data || []) { if (Date.parse(m.created_time) < since) { old = true; break; } list.push(m); }
     next = !old && r.d.paging && r.d.paging.next ? r.d.paging.next : null;
   }
-  if (!list.length) return { skip: 'vacio' };
+  // Hasta dónde quedó completa la historia de este chat
+  const histFrom = next ? (list.length ? Date.parse(list[list.length - 1].created_time) : since) : since;
+  if (!list.length) {
+    if (prev) await env.DB.prepare('UPDATE contacts SET hist_from = MIN(COALESCE(hist_from, ?), ?) WHERE id = ?').bind(histFrom, histFrom, cid).run();
+    return { skip: 'vacio' };
+  }
   list.reverse();
 
   if (!prev) await env.DB.prepare('INSERT INTO contacts (id, account_id, username, name) VALUES (?, ?, ?, ?)').bind(cid, acc.id, other.username || null, other.name || null).run();
@@ -522,8 +528,9 @@ async function importConversation(env, acc, cv, since, budget, token) {
   // ¿quedó esperando? (el último mensaje es de la clienta)
   let waitFrom = null;
   if (lastDir === 'in') { for (let i = list.length - 1; i >= 0; i--) { const m = list[i]; if (m.from && String(m.from.id) === cid) waitFrom = Date.parse(m.created_time); else break; } }
-  inserts.push(env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = COALESCE(?, last_in_at), last_out_at = COALESCE(?, last_out_at), waiting_since = ?, last_text = ? WHERE id = ?')
-    .bind(lastTs, lastIn, lastOut, waitFrom, lastText, cid));
+  // No se pisa lo que llegó por aviso si es más nuevo que lo importado
+  inserts.push(env.DB.prepare('UPDATE contacts SET last_msg_at = MAX(COALESCE(last_msg_at, 0), ?), last_in_at = MAX(COALESCE(last_in_at, 0), COALESCE(?, 0)), last_out_at = MAX(COALESCE(last_out_at, 0), COALESCE(?, 0)), waiting_since = CASE WHEN COALESCE(last_msg_at, 0) > ? THEN waiting_since ELSE ? END, last_text = CASE WHEN COALESCE(last_msg_at, 0) > ? THEN last_text ELSE ? END, hist_from = MIN(COALESCE(hist_from, ?), ?) WHERE id = ?')
+    .bind(lastTs, lastIn, lastOut, lastTs, waitFrom, lastTs, lastText, histFrom, histFrom, cid));
   await env.DB.batch(inserts);
 
   // clasificar sin responder nada automático (son mensajes antiguos)
@@ -589,10 +596,14 @@ async function importHistory(env, hours, opts = {}) {
     tries.push({ via: 'cuenta de Instagram', path: '/' + acc.id + FIELDS, token: acc.token });
     for (let t = 0; t < tries.length; t++) {
       const src = tries[t];
-      let next = src.path, limit = 20, pages = 0, listed = 0;
+      // Si una vuelta anterior quedó a medias con la misma fecha, se sigue desde esa página de la lista
+      const curKey = 'import_cursor_' + acc.id + '_' + t + '_' + hours;
+      let cur = null; try { cur = JSON.parse(await getSetting(env, curKey, 'null')); } catch (e) { cur = null; }
+      let next = cur && cur.hours === hours && cur.next ? cur.next : src.path, limit = 20, pages = 0, listed = 0;
       try {
-        while (next && pages < 10) {
+        while (next && pages < 60) {
           pages++;
+          await setSetting(env, curKey, JSON.stringify({ hours, next }));
           const r = await igPage(next, src.token, limit, budget); limit = r.limit;
           let stop = false;
           for (const cv of r.d.data || []) {
@@ -612,10 +623,12 @@ async function importHistory(env, hours, opts = {}) {
           }
           next = !stop && r.d.paging && r.d.paging.next ? r.d.paging.next : null;
         }
+        await setSetting(env, curKey, 'null'); // lista terminada
         info.via.push(src.via + ': ' + listed + ' chats');
       } catch (e) {
         if (e.message === BUDGET_MSG) { info.via.push(src.via + ': ' + listed + ' chats (faltan)'); incomplete = true; break outer; }
         info.via.push(src.via + ': ' + shortErr(e));
+        await setSetting(env, curKey, 'null');
         if (t < tries.length - 1) continue; // se prueba la otra forma
         errors.push(who + ' · lista de chats: ' + shortErr(e));
       }
@@ -1074,7 +1087,7 @@ async function api(req, env, ctx, url) {
   if (!isAdmin) return bad('Esta parte es solo para la administradora', 403);
 
   if (path === '/api/import-history' && method === 'POST') {
-    const r = await importHistory(env, Math.min(72, Math.max(1, Number(body.hours) || 48)));
+    const r = await importHistory(env, Math.min(720, Math.max(1, Number(body.hours) || 48)));
     return json({ ok: true, ...r });
   }
   if (path === '/api/diagnostico' && method === 'POST') {
