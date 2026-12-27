@@ -349,3 +349,11 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok((await call('/api/contacts?q=juanita.transf')).d.contacts[0].last_pay === 'transferencia|confirmado|20000|39990', 'la lista sabe que es un abono');
   globalThis.fetch = prev;
 }
+// ---- registrar pago a mano ----
+{
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, platform, hist_tried) VALUES ('man1', '17841', 'abona', ?, 'instagram', 1)").run(Date.now());
+  ok((await call('/api/contacts/man1/payment', { kind: 'transferencia', amount: '20000', total: '39990', ref: '987' })).s === 200, 'registra un abono a mano');
+  await call('/api/contacts/man1/payment', { kind: 'transferencia', amount: '19990', total: '39990' });
+  const ps = (await call('/api/contacts/man1')).d.payments;
+  ok(ps.length === 2 && ps.reduce((a, p) => a + p.amount, 0) === 39990, 'dos abonos suman el total');
+}

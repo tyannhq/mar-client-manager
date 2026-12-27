@@ -361,14 +361,33 @@ function payLabel(p) {
   return p.amount >= p.total_due ? ' · <span style="color:#2e7d4f">pago completo</span>' : ' · <span style="color:#7a5600">abono</span>';
 }
 function payCard(d) {
-  const ps = d.payments || []; if (!ps.length) return '';
-  return `<div class="card blk" style="border-color:#2e9e5b"><h2>Pagos</h2>${paySummary(ps)}${ps.map((p) => {
+  if (isWa(d.contact)) return '';
+  const ps = d.payments || [];
+  const KN = { mercadopago: 'Mercado Pago', efectivo: 'efectivo', tarjeta: 'tarjeta', transferencia: 'transferencia' };
+  return `<div class="card blk" style="border-color:#2e9e5b"><h2>Pagos</h2>${paySummary(ps)}${ps.length ? '' : '<div class="small mute">Todavía sin pagos. Cuando mande el comprobante aparece aquí, o anótalo con el botón.</div>'}${ps.map((p) => {
+    if (String(p.id).startsWith('man:')) return `<div class="ord"><b>Pagó con ${esc(KN[p.kind] || p.kind)} · ${money(p.amount)}</b>${payLabel(p)}${p.ref ? `<div class="small">N° de operación: <b>${esc(p.ref)}</b></div>` : ''}<div class="small mute">Anotado a mano · ${dt(p.ts)}</div></div>`;
     const when = dt(p.ts); const by = (d.twins || []).length && p.account_username ? ' · por ' + esc(acct(p.account_username)) : '';
     if (p.kind === 'mercadopago') return `<div class="ord"><b style="color:#2e7d4f">Pagó con link de Mercado Pago${p.amount ? ' · ' + money(p.amount) : ''}</b>${payLabel(p)}<div class="small">N° de operación: <b>${esc(p.ref || p.id)}</b> · aprobado por Mercado Pago</div><div class="small mute">${when}${by}</div></div>`;
     const st = p.status === 'confirmado' ? '<span style="color:#2e7d4f"><b>Confirmado: el pago llegó</b></span>' : p.status === 'no_llego' ? '<span style="color:var(--red)"><b>Marcado: el pago no llegó</b></span>' : '<b>Por revisar en el banco</b>';
     return `<div class="ord"><b>Pagó con transferencia${p.amount ? ' · ' + money(p.amount) : ''}</b>${payLabel(p)}<div class="small">${st}</div>${p.proof ? `<a href="${esc(p.proof)}" target="_blank" rel="noopener"><img src="${esc(p.proof)}" alt="comprobante" style="max-width:100%;border-radius:8px;margin:6px 0"></a>` : ''}<div class="small mute">Comprobante recibido ${when}${by}</div>
       ${p.status === 'por_revisar' ? `<div class="row" style="gap:6px;margin-top:6px"><button class="green" data-pok="${esc(p.id)}">Sí llegó</button><button class="sec" data-pno="${esc(p.id)}">No llegó</button></div>` : ''}</div>`;
-  }).join('')}</div>`;
+  }).join('')}<p></p><button class="sec" id="b-paynew">Registrar pago</button></div>`;
+}
+function payNewModal(d) {
+  const prevDue = ((d.payments || []).find((p) => p.total_due) || {}).total_due;
+  const o = d.orders.find((x) => ['no_pagado', 'por_revisar', 'ofrecido'].includes(x.status));
+  modal(`<h2>Registrar pago</h2><label>Cómo pagó</label><select id="pk"><option value="transferencia">Transferencia</option><option value="mercadopago">Mercado Pago</option><option value="tarjeta">Tarjeta</option><option value="efectivo">Efectivo</option></select>
+    <label>¿Cuánto pagó? (sin puntos)</label><input id="pa" inputmode="numeric" placeholder="Ej: 20000">
+    <label>Total de la compra (sin puntos)</label><input id="pt" inputmode="numeric" value="${esc(String(prevDue || (o ? o.total : '') || ''))}" placeholder="Ej: 39990">
+    <label>N° de operación o comprobante (opcional)</label><input id="pr2" placeholder="Ej: 123456789">
+    <p class="small" id="pr"></p><div class="row"><button class="sec grow" id="cx">Cancelar</button><button class="green grow" id="ok">Guardar pago</button></div>`, (w) => {
+    const n = (v) => Number(String(v).replace(/[^0-9]/g, '')) || 0;
+    const paidBefore = (d.payments || []).filter((p) => (p.status === 'aprobado' || p.status === 'confirmado') && p.total_due && p.total_due === prevDue).reduce((a, p) => a + (p.amount || 0), 0);
+    const upd = () => { const a = n($('#pa', w).value), t = n($('#pt', w).value); const tot = a + (t === prevDue ? paidBefore : 0); $('#pr', w).innerHTML = a && t ? (tot >= t ? '✅ <b>Queda pagado completo</b>' : '🟡 <b>Abono</b>: después de esto falta ' + money(t - tot)) : ''; };
+    $('#pa', w).oninput = upd; $('#pt', w).oninput = upd; upd();
+    $('#cx', w).onclick = () => w.remove();
+    $('#ok', w).onclick = async () => { try { await api('/api/contacts/' + encodeURIComponent(d.contact.id) + '/payment', { kind: $('#pk', w).value, amount: $('#pa', w).value, total: $('#pt', w).value, ref: $('#pr2', w).value }); w.remove(); toast('Pago guardado'); openChat(d.contact.id, true); loadList(); } catch (e) { toast(e.message); } };
+  });
 }
 function renderSide(d) {
   const s = $('#side'); if (!s) return;
@@ -383,6 +402,7 @@ function renderSide(d) {
     <div class="card blk"><h2>Pedidos</h2>${d.orders.length ? d.orders.map((o) => `<div class="ord"><b>${esc(o.items)}</b>${(d.twins || []).length && o.account_username ? `<div class="small mute">por ${esc(acctName(o.account_username))}</div>` : ''}<div class="row small"><span class="grow">${money(o.total)}</span><span class="chip">${st[o.status] || o.status}</span></div></div>`).join('') : '<div class="mute small">Sin pedidos</div>'}</div>`;
   if ($('#fcopy')) $('#fcopy').onclick = () => copy(fichaTexto(f));
   $('#fedit').onclick = () => clientModal(f || Object.assign({ usuario: d.contact.username || '', nombre: d.contact.name || '', red: isWa(d.contact) ? 'WhatsApp' : 'Instagram', telefono: isWa(d.contact) ? waNum(d.contact) : '' }, datosDesdeMensajes(d.messages)), () => openChat(d.contact.id, true));
+  if ($('#b-paynew')) $('#b-paynew').onclick = () => payNewModal(d);
   document.querySelectorAll('[data-pok],[data-pno]').forEach((b) => b.onclick = async () => {
     const no = !!b.dataset.pno; const pid = b.dataset.pok || b.dataset.pno;
     if (no) { await api('/api/payments/' + encodeURIComponent(pid) + '/confirm', { no: true }); toast('Marcado: el pago no llegó'); openChat(d.contact.id, true); loadList(); return; }

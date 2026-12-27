@@ -1077,6 +1077,19 @@ async function api(req, env, ctx, url) {
     await env.DB.prepare("UPDATE contacts SET transfer_sent_at = ?, tag = CASE WHEN tag IS NULL OR tag = 'pregunta' THEN 'compra' ELSE tag END WHERE id = ?").bind(now(), c.id).run();
     return json({ ok: true });
   }
+  const mPayNew = path.match(/^\/api\/contacts\/([^/]+)\/payment$/);
+  if (mPayNew && method === 'POST') {
+    // Pago anotado a mano (transferencia, Mercado Pago, efectivo…) con el monto y el total de la compra
+    const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mPayNew[1]).first();
+    if (!c) return bad('No existe', 404);
+    const num = (v) => (v ? Math.round(Number(String(v).replace(/[^0-9]/g, ''))) || null : null);
+    const amount = num(body.amount); if (!amount) return bad('Escribe cuánto pagó');
+    const kind = ['transferencia', 'mercadopago', 'efectivo', 'tarjeta'].includes(body.kind) ? body.kind : 'transferencia';
+    await env.DB.prepare("INSERT INTO mp_payments (id, contact_id, amount, status, ts, kind, ref, total_due) VALUES (?, ?, ?, 'confirmado', ?, ?, ?, ?)")
+      .bind('man:' + uid(), c.id, amount, now(), kind, String(body.ref || '').slice(0, 80) || null, num(body.total)).run();
+    await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(c.id).run();
+    return json({ ok: true });
+  }
   const mPay = path.match(/^\/api\/payments\/([^/]+)\/confirm$/);
   if (mPay && method === 'POST') {
     const st = body.no ? 'no_llego' : 'confirmado';
