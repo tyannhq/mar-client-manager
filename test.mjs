@@ -160,3 +160,29 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const w = (await call('/api/webhook-check', {})).d; globalThis.fetch = prev;
   ok(w.log[0] && w.log[0].sigOk === false && w.log[0].hasSig && w.log[0].entries[0].id === '99999', 'registra avisos rechazados para diagnosticar');
 }
+// ---- saludo automático ----
+{
+  const prev = globalThis.fetch; const out = [];
+  globalThis.fetch = async (url, o = {}) => { const u = String(url);
+    if (o.method === 'POST' && u.includes('/messages')) { out.push({ u, body: o.body }); return new Response(JSON.stringify({ message_id: 'w' + out.length }), { status: 200 }); }
+    if (u.includes('fields=access_token')) return new Response(JSON.stringify({ access_token: 'ptok' }), { status: 200 });
+    return new Response(JSON.stringify({ username: 'saludo.test' }), { status: 200 }); };
+  const sign = (b) => 'sha256=' + crypto.createHmac('sha256', 'secreto').update(b).digest('hex');
+  const dm = (from, mid, text, ts = Date.now()) => { const b = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id: from }, recipient: { id: '17841' }, timestamp: ts, message: { mid, text } }] }] }); return call('/webhook', b, { 'x-hub-signature-256': sign(b) }); };
+  await dm('8001', 'w-a', 'hola, consulta');
+  ok(out.length === 0, 'saludo apagado: no manda nada');
+  await call('/api/settings', { welcome_on: true, welcome_text: '¡Hola! Ya te respondemos 💕', welcome_gap_h: 12 });
+  const st = (await call('/api/settings')).d; ok(st.welcome_on === true && st.welcome_text.startsWith('¡Hola!'), 'guarda el saludo en Ajustes');
+  await dm('8002', 'w-b', 'hola, ¿tienen talla S?');
+  ok(out.length === 1 && out[0].body.includes('Ya te respondemos'), 'clienta nueva: recibe el saludo');
+  await dm('8002', 'w-c', 'y en color negro?');
+  ok(out.length === 1, 'conversación en curso: no repite el saludo');
+  db.prepare('UPDATE contacts SET last_msg_at = ? WHERE id = ?').run(Date.now() - 13 * 3600e3, '8002');
+  await dm('8002', 'w-d', 'hola de nuevo');
+  ok(out.length === 2, 'vuelve a escribir después de 12 horas: saluda otra vez');
+  db.prepare("UPDATE accounts SET page_id = 'PG7' WHERE id = '17841'").run();
+  await dm('8003', 'w-e', 'hola');
+  ok(out.length === 3 && out[2].u.includes('/PG7/messages'), 'manda por la página de Facebook cuando la cuenta tiene página');
+  await call('/api/settings', { welcome_on: false });
+  globalThis.fetch = prev;
+}

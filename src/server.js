@@ -158,11 +158,24 @@ async function igFetch(path, token, opts = {}) {
   return data;
 }
 
+// Con el inicio de sesión de Facebook, Meta pide mandar por la página unida a la cuenta (con el permiso de la página).
+// Si la cuenta no tiene página o falla, se intenta directo por la cuenta de Instagram.
+async function igSend(acc, payload) {
+  const body = JSON.stringify(payload);
+  if (acc.page_id) {
+    try {
+      const pg = await igFetch('/' + acc.page_id + '?fields=access_token', acc.token);
+      return await igFetch('/' + acc.page_id + '/messages', pg.access_token || acc.token, { method: 'POST', body });
+    } catch (e) { /* se prueba por la cuenta de Instagram */ }
+  }
+  return igFetch('/' + acc.id + '/messages', acc.token, { method: 'POST', body });
+}
+
 async function sendInstagram(env, contact, message, sentBy) {
   if (isWa(contact)) throw new Error(WA_ONLY_APP); // nunca se responde WhatsApp desde el sistema
   const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(contact.account_id).first();
   if (!acc) throw new Error('La cuenta de Instagram no está conectada');
-  const data = await igFetch('/' + acc.id + '/messages', acc.token, { method: 'POST', body: JSON.stringify({ recipient: { id: contact.id }, message }) });
+  const data = await igSend(acc, { recipient: { id: contact.id }, message });
   const ts = now();
   let responseSecs = null;
   if (sentBy && sentBy !== 'auto' && contact.waiting_since) responseSecs = Math.round((ts - contact.waiting_since) / 1000);
@@ -343,6 +356,8 @@ async function processEvent(env, accountId, ev) {
   }
 
   let contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(contactId).first();
+  // Última vez que hubo conversación con esta clienta, antes de este mensaje (para el saludo automático)
+  const prevLast = contact ? contact.last_msg_at : null;
   if (!contact) {
     const prof = await fetchProfile(env, accountId, contactId);
     await env.DB.prepare('INSERT INTO contacts (id, account_id, username, name, last_msg_at) VALUES (?, ?, ?, ?, ?)')
@@ -379,6 +394,8 @@ async function processEvent(env, accountId, ev) {
     return;
   }
 
+  await maybeWelcome(env, contact, text, prevLast, ts);
+
   // Comprobante: foto o archivo mientras tiene un pedido sin pagar
   if (att && (att.type === 'image' || att.type === 'file')) {
     const order = await env.DB.prepare("SELECT * FROM orders WHERE contact_id = ? AND status = 'no_pagado' ORDER BY created_at DESC").bind(contactId).first();
@@ -399,6 +416,22 @@ async function processEvent(env, accountId, ev) {
     }
     await handleProblem(env, contact, text);
   }
+}
+
+// ---------- saludo automático ----------
+// Se manda cuando una clienta escribe por primera vez, o cuando vuelve a escribir después de varias horas sin conversar.
+// Solo Instagram, solo si está activado en Ajustes, y no si el mensaje es un reclamo (ese tiene su propia respuesta).
+const DEFAULT_WELCOME = '¡Hola! 💕 Gracias por escribirnos. En un ratito te respondemos.';
+async function maybeWelcome(env, contact, text, prevLast, ts) {
+  if (isWa(contact)) return;
+  if ((await getSetting(env, 'welcome_on', '0')) !== '1') return;
+  const gapH = Math.max(1, Number(await getSetting(env, 'welcome_gap_h', '12')) || 12);
+  if (prevLast && ts - prevLast < gapH * 3600e3) return; // conversación en curso
+  if (text && detectByRules(text)) return;
+  const welcome = (await getSetting(env, 'welcome_text', DEFAULT_WELCOME)).trim();
+  if (!welcome) return;
+  try { await sendInstagram(env, contact, { text: welcome }, 'auto'); }
+  catch (e) { console.log('saludo automático', e && e.message); }
 }
 
 // ---------- WhatsApp Business (solo lectura) ----------
@@ -1169,10 +1202,14 @@ async function api(req, env, ctx, url) {
     return json({ accounts: rows.results || [], appIdSet: !!CONFIG(env), secretSet: !!SECRET(env), aiSet: !!env.AI, redirect: url.origin + '/oauth/callback', webhook: url.origin + '/webhook', verify: await verifyToken(env), dbSet: !!env.DB });
   }
   if (path === '/api/settings' && method === 'GET') {
-    return json({ transfer_text: await getSetting(env, 'transfer_text', DEFAULT_TRANSFER), goal_min: await getSetting(env, 'goal_min', '10') });
+    return json({ transfer_text: await getSetting(env, 'transfer_text', DEFAULT_TRANSFER), goal_min: await getSetting(env, 'goal_min', '10'),
+      welcome_on: (await getSetting(env, 'welcome_on', '0')) === '1', welcome_text: await getSetting(env, 'welcome_text', DEFAULT_WELCOME), welcome_gap_h: await getSetting(env, 'welcome_gap_h', '12') });
   }
   if (path === '/api/settings' && method === 'POST') {
     if (body.transfer_text !== undefined) await setSetting(env, 'transfer_text', String(body.transfer_text || '').slice(0, 800));
+    if (body.welcome_on !== undefined) await setSetting(env, 'welcome_on', body.welcome_on ? '1' : '0');
+    if (body.welcome_text !== undefined) await setSetting(env, 'welcome_text', String(body.welcome_text || '').slice(0, 900));
+    if (body.welcome_gap_h !== undefined) await setSetting(env, 'welcome_gap_h', String(Math.min(168, Math.max(1, Math.round(Number(body.welcome_gap_h) || 12)))));
     if (body.goal_min !== undefined) await setSetting(env, 'goal_min', String(Math.min(240, Math.max(1, Math.round(Number(body.goal_min) || 10)))));
     return json({ ok: true });
   }
