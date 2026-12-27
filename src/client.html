@@ -741,11 +741,13 @@ function textoEnvio(o, courier) { const f = fichaDe(o) || {};
 function preHtml(o) {
   const admin = state.me.role === 'admin'; const falt = fichaFaltas(fichaDe(o)); let h = '';
   h += falt.length ? `<div class="warn">Faltan datos: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green)">Datos completos</div>';
-  if (!o.boleta) h += admin ? `<div class="row" style="gap:6px;margin-top:6px"><b class="small grow">¿Se hace boleta?</b><button class="sec" data-bo="si" data-id="${o.id}">Sí</button><button class="sec" data-bo="no" data-id="${o.id}">No</button></div>` : '<div class="small mute">Boleta: esperando que Mar decida</div>';
+  if (!o.boleta) h += admin ? `<div style="margin-top:8px;padding:8px;border:1px dashed var(--green);border-radius:8px"><div class="small"><b>1) ¿Quieres hacer boleta a ${esc(o.username ? '@' + o.username : (o.name || 'esta clienta'))}?</b></div><div class="row" style="gap:6px;margin-top:6px"><button class="green" data-bo="si" data-id="${o.id}">Sí, hacer boleta</button><button class="sec" data-bo="no" data-id="${o.id}">No</button></div></div>` : '<div class="small mute">Boleta: esperando que Mar decida</div>';
   else if (o.boleta === 'no') h += `<div class="small mute">Sin boleta (decidió Mar)${admin ? ` · <a href="#" data-bo="" data-id="${o.id}">cambiar</a>` : ''}</div>`;
   else h += `<div class="small"><b>Con boleta</b>${o.boleta_folio ? ' · N° ' + esc(o.boleta_folio) : ' · falta hacerla en Lioren'}${admin ? ` · <a href="#" data-bo="" data-id="${o.id}">cambiar</a>` : ''}</div>
-    <div class="row" style="gap:6px;margin-top:4px"><button class="sec" data-li="${o.id}">Copiar para Lioren</button><button class="sec" data-fo="${o.id}">${o.boleta_folio ? 'Cambiar N°' : 'Anotar N° de boleta'}</button></div>`;
-  h += `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${admin ? `<button class="sec" data-mkb="${o.id}">🧾 Realizar boleta</button>` : ''}<button class="green" data-pre="${o.id}">📦 Realizar preingreso</button></div>`;
+    <div class="row" style="gap:6px;margin-top:4px">${o.boleta_folio ? '' : `<button class="green" data-mkb="${o.id}">🧾 Realizar boleta</button>`}<button class="sec" data-fo="${o.id}">${o.boleta_folio ? 'Cambiar N°' : 'Anotar N° de boleta'}</button></div>`;
+  // 2) El preingreso viene después de decidir la boleta (y de hacerla, si es con boleta)
+  if (o.boleta === 'no' || (o.boleta === 'si' && o.boleta_folio)) h += `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><button class="${o.shipped_at ? 'sec' : 'green'}" data-pre="${o.id}">📦 ${o.boleta ? '2) ' : ''}Realizar preingreso</button></div>`;
+  else if (o.boleta === 'si') h += '<div class="small mute" style="margin-top:6px">Después de hacer la boleta y anotar su N°, aparece «Realizar preingreso».</div>';
   if (o.courier) h += `<div class="small mute">Envío por ${esc(o.courier)}</div>`;
   if (o.shipped_at) h += `<div class="small" style="color:var(--green);font-weight:700">Preingresado ${dt(o.shipped_at)}</div>`;
   return h;
