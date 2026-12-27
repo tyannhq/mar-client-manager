@@ -677,7 +677,9 @@ async function viewOrders() {
     return `<div class="ord ${risk ? 'risk' : ''}"><div class="row"><b class="grow">${esc(o.username ? '@' + o.username : (o.name || 'Clienta'))}</b><b>${money(o.pay_method === 'tarjeta' ? Math.round(o.total * 1.05) : o.total)}</b></div>
       <div class="small">${esc(o.items)}</div><div class="small mute">escribe a ${esc(acct(o.account_username))} · ${o.pay_method ? esc(o.pay_method) : 'sin método aún'} · ${ago(o.updated_at || o.created_at)}</div>
       ${risk ? '<div class="small" style="color:var(--red);font-weight:700">Venta en riesgo: más de 2 días sin pagar</div>' : ''}
-      ${o.paid_amt && o.status !== 'pagado' ? `<div class="small" style="background:#cfe2f3;border-radius:6px;padding:3px 6px;margin-top:4px">🟡 Abonó ${money(o.paid_amt)} · falta ${money(Math.max(0, (o.total || 0) - o.paid_amt))}</div>` : ''}
+      ${o.paid_amt && o.status !== 'pagado' ? `<div class="small" style="background:#cfe2f3;border-radius:6px;padding:3px 6px;margin-top:4px">🔵 Abonó ${money(o.paid_amt)} · falta ${money(Math.max(0, (o.total || 0) - o.paid_amt))}</div>
+        <div style="margin-top:6px;padding:8px;border:1px dashed #3d85c6;border-radius:8px"><div class="small"><b>¿${esc(o.username ? '@' + o.username : (o.name || 'La clienta'))} ya realizó su pago al 100%?</b></div>
+        <div class="row" style="gap:6px;margin-top:6px"><button class="green" data-full="${o.id}">Sí, completó su pago</button><button class="sec" data-notyet="${o.id}">No, aún no</button></div></div>` : ''}
       ${o.reminder_sent ? '<div class="small mute">Recordatorio automático enviado</div>' : ''}
       ${o.status === 'pagado' ? `<div class="small mute">Confirmado por ${esc(o.reviewed_by_name || '')} ${o.review_note ? '· ' + esc(o.review_note) : ''}</div>${preHtml(o)}` : ''}
       <div class="row" style="margin-top:8px;gap:6px">
@@ -699,6 +701,28 @@ async function viewOrders() {
   document.querySelectorAll('[data-fc]').forEach((b) => b.onclick = () => { const o = d.orders.find((x) => x.id === b.dataset.fc); copy(fichaTexto(fichaDe(o)) + '\nProductos: ' + o.items); });
   document.querySelectorAll('[data-mk]').forEach((b) => b.onclick = () => { const o = d.orders.find((x) => x.id === b.dataset.mk); clientModal({ usuario: o.username || '', nombre: o.name || '', red: 'Instagram' }, viewOrders); });
   document.querySelectorAll('[data-dv]').forEach((b) => b.onclick = () => { const o = byId(b.dataset.dv); refundModal({ name: o.username ? '@' + o.username : (o.name || ''), amount: pagado(o), order_id: o.id, contact_id: o.contact_id }); });
+  document.querySelectorAll('[data-full]').forEach((b) => b.onclick = () => { const o = byId(b.dataset.full); const falta = Math.max(0, (o.total || 0) - (o.paid_amt || 0));
+    modal(`<h2>Pago completo</h2><p>¿Confirmas que <b>${esc(o.username ? '@' + o.username : (o.name || 'la clienta'))}</b> pagó lo que faltaba (<b>${money(falta)}</b>)? El pedido pasa a <b>Pagados</b>.</p>
+      <label>Cómo pagó</label><select id="fk"><option value="transferencia">Transferencia</option><option value="mercadopago">Mercado Pago</option><option value="efectivo">Efectivo</option><option value="tarjeta">Tarjeta</option></select><p></p>
+      <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Sí, completó su pago</button></div>`, (w) => {
+      $('#no', w).onclick = () => w.remove();
+      $('#si', w).onclick = async () => { try { await api('/api/contacts/' + encodeURIComponent(o.contact_id) + '/payment', { kind: $('#fk', w).value, amount: String(falta), total: String(o.total || ''), order_id: o.id, ref: 'Pago completo (marcado en Pedidos)' }); w.remove(); toast('Pago completo: pasó a Pagados'); viewOrders(); } catch (e) { toast(e.message); } };
+    }); });
+  document.querySelectorAll('[data-notyet]').forEach((b) => b.onclick = () => toast('Queda en Abonados hasta que pague el resto'));
+  document.querySelectorAll('[data-mkb]').forEach((b) => b.onclick = async () => { const o = byId(b.dataset.mkb);
+    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
+    if (o.boleta !== 'si') await api('/api/orders/' + o.id + '/boleta', { decision: 'si' });
+    await copy(textoLioren(o)); confirmGo('Realizar boleta', 'Copié los datos de la boleta. Ábrela en Lioren, pega los datos y después anota el N° de boleta aquí.', LINKS.lioren, viewOrders); });
+  document.querySelectorAll('[data-pre]').forEach((b) => b.onclick = () => { const o = byId(b.dataset.pre);
+    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
+    const CO = ['Blue Express', 'Chilexpress', 'Starken', 'Correos de Chile'];
+    modal(`<h2>Realizar preingreso</h2><p class="small mute">${esc(o.username ? '@' + o.username : (o.name || ''))} · ${esc(o.items || '')}</p><label>¿Por cuál empresa se envía?</label>
+      ${CO.map((c, i) => `<label style="display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0"><input type="radio" name="co" value="${c}" ${o.courier === c || (!o.courier && i === 0) ? 'checked' : ''} style="width:auto"> ${c}</label>`).join('')}
+      <p class="small mute">Al continuar copio los datos de envío y abro la página de la empresa para pegarlos.</p>
+      <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Copiar datos y abrir</button></div>`, (w) => {
+      $('#no', w).onclick = () => w.remove();
+      $('#si', w).onclick = async () => { const c = $('input[name=co]:checked', w).value; await copy(textoEnvio(o, c)); await api('/api/orders/' + o.id + '/courier', { courier: c }); window.open(LINKS[c], '_blank', 'noopener'); w.remove(); toast('Datos copiados: pégalos en ' + c + '. Cuando termines, toca «Marcar preingresado».'); viewOrders(); };
+    }); });
   document.querySelectorAll('[data-sh]').forEach((b) => b.onclick = async () => { await api('/api/orders/' + b.dataset.sh + '/shipped', { undo: !!b.dataset.undo }); viewOrders(); });
   document.querySelectorAll('[data-a]').forEach((b) => b.onclick = async () => {
     let note = '';
@@ -721,7 +745,7 @@ function preHtml(o) {
   else if (o.boleta === 'no') h += `<div class="small mute">Sin boleta (decidió Mar)${admin ? ` · <a href="#" data-bo="" data-id="${o.id}">cambiar</a>` : ''}</div>`;
   else h += `<div class="small"><b>Con boleta</b>${o.boleta_folio ? ' · N° ' + esc(o.boleta_folio) : ' · falta hacerla en Lioren'}${admin ? ` · <a href="#" data-bo="" data-id="${o.id}">cambiar</a>` : ''}</div>
     <div class="row" style="gap:6px;margin-top:4px"><button class="sec" data-li="${o.id}">Copiar para Lioren</button><button class="sec" data-fo="${o.id}">${o.boleta_folio ? 'Cambiar N°' : 'Anotar N° de boleta'}</button></div>`;
-  h += `<div class="row" style="gap:6px;margin-top:6px"><select data-cr="${o.id}"><option value="">Copiar para preingreso en…</option>${['Starken', 'Chilexpress', 'Blue Express', 'Correos de Chile'].map((c) => `<option>${c}</option>`).join('')}</select></div>`;
+  h += `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${admin ? `<button class="sec" data-mkb="${o.id}">🧾 Realizar boleta</button>` : ''}<button class="green" data-pre="${o.id}">📦 Realizar preingreso</button></div>`;
   if (o.courier) h += `<div class="small mute">Envío por ${esc(o.courier)}</div>`;
   if (o.shipped_at) h += `<div class="small" style="color:var(--green);font-weight:700">Preingresado ${dt(o.shipped_at)}</div>`;
   return h;

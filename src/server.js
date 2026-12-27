@@ -1314,8 +1314,9 @@ async function api(req, env, ctx, url) {
     const amount = num(body.amount); if (!amount) return bad('Escribe cuánto pagó');
     const kind = ['transferencia', 'mercadopago', 'efectivo', 'tarjeta'].includes(body.kind) ? body.kind : 'transferencia';
     const manId = 'man:' + uid();
-    await env.DB.prepare("INSERT INTO mp_payments (id, contact_id, amount, status, ts, kind, ref, total_due) VALUES (?, ?, ?, 'confirmado', ?, ?, ?, ?)")
-      .bind(manId, c.id, amount, now(), kind, String(body.ref || '').slice(0, 80) || null, num(body.total)).run();
+    const ordId = body.order_id ? ((await env.DB.prepare('SELECT id FROM orders WHERE id = ? AND contact_id = ?').bind(String(body.order_id), c.id).first()) || {}).id || null : null;
+    await env.DB.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind, ref, total_due) VALUES (?, ?, ?, ?, 'confirmado', ?, ?, ?, ?)")
+      .bind(manId, c.id, ordId, amount, now(), kind, String(body.ref || '').slice(0, 80) || null, num(body.total)).run();
     await linkPayment(env, manId);
     await env.DB.prepare("UPDATE contacts SET tag = 'pago' WHERE id = ?").bind(c.id).run();
     try { await autoFicha(env, c.id); } catch (e) { /* se intenta de nuevo más tarde */ }

@@ -484,3 +484,9 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const o = (await call('/api/orders')).d.orders.find((x) => x.id === 'o-an-b');
   ok(o && o.status === 'no_pagado' && o.paid_amt === 30000, 'abono que estaba en el pedido repetido pasa al pedido vigente: ' + JSON.stringify(o && { st: o.status, p: o.paid_amt }));
 }
+// ---- abonada completa su pago desde Pedidos ----
+{
+  const o0 = (await call('/api/orders')).d.orders.find((x) => x.id === 'o-an-b');
+  await call('/api/contacts/an1/payment', { kind: 'transferencia', amount: String(o0.total - o0.paid_amt), total: String(o0.total), order_id: 'o-an-b' });
+  ok(db.prepare("SELECT status FROM orders WHERE id = 'o-an-b'").get().status === 'pagado', '«Sí, completó su pago»: pasa a Pagados');
+}
