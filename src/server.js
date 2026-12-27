@@ -120,6 +120,8 @@ const MIGRATIONS = [
   'ALTER TABLE contacts ADD COLUMN phone TEXT',
   'ALTER TABLE accounts ADD COLUMN page_id TEXT',
   'ALTER TABLE contacts ADD COLUMN hist_from INTEGER',
+  // Limpia mensajes repetidos: la copia de Instagram de un mensaje que ya se había enviado desde el sistema
+  "DELETE FROM messages WHERE direction = 'out' AND sent_by = 'app' AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.contact_id = messages.contact_id AND m2.direction = 'out' AND m2.sent_by <> 'app' AND m2.text = messages.text AND ABS(m2.ts - messages.ts) < 180000)",
 ];
 // Las clientas de WhatsApp llevan id «wa:<número>» y platform = 'whatsapp'
 const isWa = (c) => !!c && (c.platform === 'whatsapp' || String(c.id || '').startsWith('wa:'));
@@ -190,6 +192,8 @@ async function sendInstagram(env, contact, message, sentBy) {
   if (!acc) throw new Error('La cuenta de Instagram no está conectada');
   const data = await igSend(acc, { recipient: { id: contact.id }, message });
   const ts = now();
+  // Si la copia de Instagram llegó antes que esto, se reemplaza por el mensaje del sistema
+  await env.DB.prepare("DELETE FROM messages WHERE contact_id = ? AND direction = 'out' AND sent_by = 'app' AND text = ? AND ts > ?").bind(contact.id, message.text || '[archivo]', ts - 180e3).run();
   let responseSecs = null;
   if (sentBy && sentBy !== 'auto' && contact.waiting_since) responseSecs = Math.round((ts - contact.waiting_since) / 1000);
   await env.DB.batch([
@@ -386,6 +390,9 @@ async function processEvent(env, accountId, ev) {
   const shown = text || (att ? '[' + (att.type === 'image' ? 'foto' : att.type) + ']' : '');
 
   if (isEcho) {
+    // Si el mismo texto ya se mandó desde el sistema hace poco, es su copia: no se guarda dos veces
+    const same = await env.DB.prepare("SELECT id FROM messages WHERE contact_id = ? AND direction = 'out' AND text = ? AND sent_by <> 'app' AND ts > ? AND ts < ? LIMIT 1").bind(contactId, shown, ts - 180e3, ts + 180e3).first();
+    if (same) { if (msg.mid) await env.DB.prepare('UPDATE messages SET mid = ? WHERE id = ?').bind(msg.mid, same.id).run(); return; }
     // Respuesta hecha fuera del sistema (desde la app de Instagram)
     let responseSecs = contact.waiting_since ? Math.round((ts - contact.waiting_since) / 1000) : null;
     await env.DB.batch([

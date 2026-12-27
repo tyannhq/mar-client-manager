@@ -249,3 +249,15 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const d = (await call('/api/contacts/jp-a')).d;
   ok(d.twins.length === 1 && d.twins[0].id === 'jp-b' && d.orders.some((o) => o.id === 'o-jp' && o.account_username === 'fashionistbymar'), 'el chat muestra la otra cuenta y sus pedidos');
 }
+// ---- la copia (echo) de un mensaje enviado desde el sistema no se duplica ----
+{
+  const prev = globalThis.fetch; globalThis.fetch = async () => new Response(JSON.stringify({ message_id: 'otro-id' }), { status: 200 });
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_in_at, last_msg_at, platform) VALUES ('echo1', '17841', 'eco', ?, ?, 'instagram')").run(Date.now(), Date.now());
+  await call('/api/contacts/echo1/send', { text: 'lo siento corazón' });
+  const sign = (b) => 'sha256=' + crypto.createHmac('sha256', 'secreto').update(b).digest('hex');
+  const b = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id: '17841' }, recipient: { id: 'echo1' }, timestamp: Date.now(), message: { mid: 'mid-eco', text: 'lo siento corazón', is_echo: true } }] }] });
+  await call('/webhook', b, { 'x-hub-signature-256': sign(b) });
+  const n = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE contact_id = 'echo1'").get().n;
+  ok(n === 1, 'mensaje enviado desde el sistema no queda repetido cuando llega su copia: ' + n);
+  globalThis.fetch = prev;
+}
