@@ -1422,6 +1422,9 @@ async function api(req, env, ctx, url) {
           await probe(who + ' · chats por la página', GRAPH + '/' + acc.page_id + '/conversations?platform=instagram&fields=id,updated_time&limit=3', ptk);
           await probe(who + ' · apps suscritas a la página', GRAPH + '/' + acc.page_id + '/subscribed_apps', ptk);
           await probe(who + ' · cuenta unida a la página', GRAPH + '/' + acc.page_id + '?fields=name,instagram_business_account,connected_instagram_account', ptk);
+          await probe(who + ' · portafolio dueño de la página', GRAPH + '/' + acc.page_id + '?fields=business{id,name}', tk);
+          await probe(who + ' · apps que reciben sus mensajes (Instagram)', GRAPH + '/' + acc.id + '/subscribed_apps', ptk);
+          await probe(who + ' · quién recibe primero los mensajes', GRAPH + '/' + acc.page_id + '/conversations?platform=instagram&fields=id&limit=1&folder=inbox', ptk);
         }
       }
     }
@@ -1524,7 +1527,7 @@ async function subscribeAccount(env, acc, token) {
       for (const f of ['feed', 'mention', 'name', 'feed,mention']) {
         try { await igFetch('/' + pg.id + '/subscribed_apps?subscribed_fields=' + f, ptk, { method: 'POST' }); } catch (e) { errs.push(f + ': ' + shortErr(e)); continue; }
         const chk = await igFetch('/' + pg.id + '/subscribed_apps', ptk).catch(() => ({}));
-        me = (chk.data || []).find((x) => String(x.id) === String(IGID(env))) || ((chk.data || []).length ? chk.data[0] : null);
+        me = (chk.data || []).find((x) => String(x.id) === String(IGID(env))) || null;
         if (me) break;
       }
       steps.push('página ' + (pg.name || pg.id) + (me ? ' suscrita (' + ((me.subscribed_fields || []).join(', ') || 'sin campos') + ')' : ' NO quedó suscrita' + (errs.length ? ' · ' + errs.join(' · ') : ' (Meta aceptó pero no aparece)')));
