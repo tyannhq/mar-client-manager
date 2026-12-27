@@ -814,8 +814,10 @@ async function linkPayment(env, paymentId) {
   const p = await env.DB.prepare('SELECT * FROM mp_payments WHERE id = ?').bind(paymentId).first();
   if (!p || !p.contact_id || !['aprobado', 'confirmado'].includes(p.status)) return;
   let o = p.order_id ? await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(p.order_id).first() : null;
+  // Si estaba unido a un pedido anulado (por ejemplo, uno repetido), se pasa al pedido vigente de la clienta
+  if (o && ['anulado', 'rechazado'].includes(o.status)) o = null;
   if (!o) {
-    o = await env.DB.prepare("SELECT * FROM orders WHERE contact_id = ? AND status IN ('ofrecido', 'no_pagado', 'por_revisar') AND created_at <= ? ORDER BY created_at DESC").bind(p.contact_id, p.ts + 3600e3).first();
+    o = await env.DB.prepare("SELECT * FROM orders WHERE contact_id = ? AND status IN ('ofrecido', 'no_pagado', 'por_revisar') AND created_at <= ? ORDER BY created_at DESC").bind(p.contact_id, p.ts + 86400e3).first();
     if (!o) return;
     await env.DB.prepare('UPDATE mp_payments SET order_id = ? WHERE id = ?').bind(o.id, p.id).run();
   }
@@ -1056,11 +1058,11 @@ async function cron(env) {
   const t = now();
   try { await matchTransfers(env); } catch (e) { console.log('transferencias', e && e.message); }
   // Una vez: pagos ya registrados que no movieron su pedido (por ejemplo, un abono sobre un pedido «ofrecido»)
-  if (!(await getSetting(env, 'link_pay_v1', ''))) {
+  if (!(await getSetting(env, 'link_pay_v2', ''))) {
     try {
       const ps = ((await env.DB.prepare("SELECT id FROM mp_payments WHERE status IN ('aprobado', 'confirmado') AND ts > ?").bind(t - 60 * 86400e3).all()).results) || [];
       for (const x of ps) await linkPayment(env, x.id);
-      await setSetting(env, 'link_pay_v1', '1');
+      await setSetting(env, 'link_pay_v2', '1');
     } catch (e) { console.log('pagos-pedidos', e && e.message); }
   }
   // Libreta: clientas que compraron y todavía no tienen ficha (la primera vez revisa 60 días; después, 2 días)

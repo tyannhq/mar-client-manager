@@ -473,3 +473,14 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   await call('/api/contacts/ofr1/payment', { kind: 'transferencia', amount: '105000', total: '135000' });
   ok(db.prepare("SELECT status FROM orders WHERE id = 'o-ofr1'").get().status === 'pagado', 'con el resto pagado queda como pagado');
 }
+// ---- pago unido a un pedido anulado pasa al pedido vigente ----
+{
+  const T = Date.now();
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, last_in_at, hist_tried) VALUES ('an1', '17841', 'dup.an', ?, ?, 1)").run(T, T);
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at, updated_at) VALUES ('o-an-a', 'an1', '17841', 'Reloj', 135000, 'anulado', ?, ?), ('o-an-b', 'an1', '17841', 'Reloj', 135000, 'ofrecido', ?, ?)").run(T - 9e5, T - 9e5, T - 8e5, T - 8e5);
+  db.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind) VALUES ('p-an', 'an1', 'o-an-a', 30000, 'confirmado', ?, 'transferencia')").run(T - 6e5);
+  db.prepare("DELETE FROM settings WHERE key = 'link_pay_v2'").run(); db.prepare("DELETE FROM settings WHERE key = 'last_cron'").run();
+  await W.fetch(new Request('https://mcm.test/cron?key=vt'), env, ctx); await Promise.all(ctx.w); ctx.w = [];
+  const o = (await call('/api/orders')).d.orders.find((x) => x.id === 'o-an-b');
+  ok(o && o.status === 'no_pagado' && o.paid_amt === 30000, 'abono que estaba en el pedido repetido pasa al pedido vigente: ' + JSON.stringify(o && { st: o.status, p: o.paid_amt }));
+}
