@@ -389,6 +389,21 @@ function payNewModal(d) {
     $('#ok', w).onclick = async () => { try { await api('/api/contacts/' + encodeURIComponent(d.contact.id) + '/payment', { kind: $('#pk', w).value, amount: $('#pa', w).value, total: $('#pt', w).value, ref: $('#pr2', w).value }); w.remove(); toast('Pago guardado'); openChat(d.contact.id, true); loadList(); } catch (e) { toast(e.message); } };
   });
 }
+// Si mandó sus datos de envío y no hay ficha completa: preguntar si se guarda
+function fichaPrompt(d) {
+  if (isWa(d.contact)) return '';
+  const g = datosDesdeMensajes(d.messages);
+  const n = ['nombre', 'rut', 'telefono', 'direccion', 'mail'].filter((k) => g[k]).length;
+  if (n < 3) return '';
+  const f = d.ficha;
+  const nuevos = ['nombre', 'rut', 'telefono', 'direccion', 'comuna', 'mail'].filter((k) => g[k] && !(f && f[k]));
+  if (!nuevos.length) return '';
+  if (localStorage.getItem('noficha:' + d.contact.id) === JSON.stringify(g)) return '';
+  const L = { nombre: 'Nombre', rut: 'RUT', telefono: 'Teléfono', direccion: 'Dirección', comuna: 'Comuna', mail: 'Mail' };
+  return `<div class="card blk" style="border-color:#c2557a;background:#fff5f8"><h2>📦 Mandó sus datos de envío</h2><div class="small" style="margin-bottom:6px">¿Deseas guardar la ficha de esta clienta?</div>
+    ${Object.keys(L).filter((k) => g[k]).map((k) => `<div class="small"><span class="mute">${L[k]}:</span> <b>${esc(g[k])}</b></div>`).join('')}
+    <div class="row" style="gap:6px;margin-top:8px"><button class="green" id="fp-si">Sí, guardar ficha</button><button class="sec" id="fp-no">No</button></div></div>`;
+}
 function renderSide(d) {
   const s = $('#side'); if (!s) return;
   const st = { ofrecido: 'Ofrecido, esperando respuesta', no_pagado: 'No pagado', por_revisar: 'Pago por revisar', pagado: 'Pagado', rechazado: 'No quiso' };
@@ -397,12 +412,15 @@ function renderSide(d) {
     ${f ? `<div class="small" style="margin-top:8px;white-space:pre-wrap">${esc(fichaTexto(f))}</div>` : '<p class="small mute">Todavía no tiene ficha con datos de envío.</p>'}
     ${falt.length ? `<div class="warn" style="margin-top:6px">Para el preingreso falta: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green);font-weight:700;margin-top:6px">Datos listos para preingreso</div>'}
     <div class="row" style="gap:6px;margin-top:8px">${f ? '<button class="sec" id="fcopy">Copiar ficha</button>' : ''}<button class="sec" id="fedit">${f ? 'Editar' : 'Crear ficha'}</button></div></div>`+`
+    ${fichaPrompt(d)}
     ${payCard(d)}
     ${d.openCase ? `<div class="card blk" style="border-color:var(--red)"><h2 style="color:var(--red)">Caso abierto</h2><div class="small">${esc(d.openCase.summary || '')}</div><p></p><button class="sec" id="gocase">Ver caso</button></div>` : ''}
     <div class="card blk"><h2>Pedidos</h2>${d.orders.length ? d.orders.map((o) => `<div class="ord"><b>${esc(o.items)}</b>${(d.twins || []).length && o.account_username ? `<div class="small mute">por ${esc(acctName(o.account_username))}</div>` : ''}<div class="row small"><span class="grow">${money(o.total)}</span><span class="chip">${st[o.status] || o.status}</span></div></div>`).join('') : '<div class="mute small">Sin pedidos</div>'}</div>`;
   if ($('#fcopy')) $('#fcopy').onclick = () => copy(fichaTexto(f));
   $('#fedit').onclick = () => clientModal(f || Object.assign({ usuario: d.contact.username || '', nombre: d.contact.name || '', red: isWa(d.contact) ? 'WhatsApp' : 'Instagram', telefono: isWa(d.contact) ? waNum(d.contact) : '' }, datosDesdeMensajes(d.messages)), () => openChat(d.contact.id, true));
   if ($('#b-paynew')) $('#b-paynew').onclick = () => payNewModal(d);
+  if ($('#fp-no')) $('#fp-no').onclick = () => { localStorage.setItem('noficha:' + d.contact.id, JSON.stringify(datosDesdeMensajes(d.messages))); renderSide(d); };
+  if ($('#fp-si')) $('#fp-si').onclick = () => { const g = datosDesdeMensajes(d.messages); const base = d.ficha || { usuario: d.contact.username || '', nombre: d.contact.name || '', red: 'Instagram' }; const m = Object.assign({}, base); for (const k of Object.keys(g)) if (g[k] && !m[k]) m[k] = g[k]; clientModal(m, () => openChat(d.contact.id, true)); };
   document.querySelectorAll('[data-pok],[data-pno]').forEach((b) => b.onclick = async () => {
     const no = !!b.dataset.pno; const pid = b.dataset.pok || b.dataset.pno;
     if (no) { await api('/api/payments/' + encodeURIComponent(pid) + '/confirm', { no: true }); toast('Marcado: el pago no llegó'); openChat(d.contact.id, true); loadList(); return; }
@@ -526,12 +544,31 @@ function exportClients() {
     .concat(CL.map((f) => [f.usuario, f.red, f.nombre, f.rut, f.telefono, f.direccion, f.comuna, f.mail, f.obs, f.origen])));
 }
 // Lee RUT, teléfono y mail de los mensajes de la clienta para llenar la ficha
+// Lee los datos de envío que mandó la clienta (nombre, RUT, teléfono, dirección, comuna, mail)
 function datosDesdeMensajes(msgs) {
-  const txt = msgs.filter((m) => m.direction === 'in').map((m) => m.text || '').join('\n');
-  const rut = (txt.match(/\b\d{1,2}\.?\d{3}\.?\d{3}-?[\dkK]\b/) || [''])[0];
-  const tel = (txt.match(/(?:\+?56\s?)?9\s?\d{4}\s?\d{4}/) || [''])[0].replace(/\s/g, '');
-  const mail = (txt.match(/[\w.+-]+@[\w-]+\.[\w.]+/) || [''])[0];
-  return { rut, telefono: tel, mail };
+  const RUT = /\b\d{1,2}\.?\d{3}\.?\d{3}\s?-?\s?[\dkK]\b/, TEL = /(?:\+?56\s?)?9[\s.-]?\d{4}[\s.-]?\d{4}/, MAIL = /[\w.+-]+@[\w-]+\.[\w.]+/;
+  const DIR = /(\d{2,5}|depto|dpto|casa|torre|block|pasaje|psje|calle|avenida|\bav\b|villa|poblaci|sucursal|starken|#)/i;
+  const out = { rut: '', telefono: '', mail: '', nombre: '', direccion: '', comuna: '' };
+  const ins = msgs.filter((m) => m.direction === 'in' && m.text);
+  // el mensaje con más datos es el bloque de envío
+  let best = -1, bi = -1;
+  ins.forEach((m, i) => { const t = m.text; const sc = (RUT.test(t) ? 2 : 0) + (MAIL.test(t) ? 1 : 0) + (TEL.test(t) ? 1 : 0) + (t.split('\n').length > 2 ? 1 : 0); if (sc > best) { best = sc; bi = i; } });
+  if (bi < 0 || best < 2) return out;
+  const lines = (ins[bi].text.includes('\n') ? ins[bi].text.split('\n') : ins[bi].text.split(/[,;]/)).map((x) => x.replace(/^\s*(nombre|rut|tel[eé]fono|fono|celular|direcci[oó]n|destino|comuna|mail|correo|email)\s*[:.-]?\s*/i, '').trim()).filter(Boolean);
+  for (const l of lines) {
+    if (!out.mail && MAIL.test(l)) { out.mail = l.match(MAIL)[0]; continue; }
+    if (!out.rut && RUT.test(l) && l.replace(RUT, '').trim().length < 4) { out.rut = l.match(RUT)[0].replace(/\s/g, ''); continue; }
+    if (!out.telefono && TEL.test(l) && l.replace(TEL, '').replace(/\D/g, '').length < 3) { out.telefono = l.match(TEL)[0].replace(/[\s.-]/g, ''); continue; }
+    if (!out.direccion && DIR.test(l) && /[a-záéíóúñ]/i.test(l)) { out.direccion = l; continue; }
+    if (!out.nombre && /^[A-Za-zÁÉÍÓÚÑáéíóúñ'´ ]{5,60}$/.test(l) && l.trim().split(/\s+/).length >= 2 && l.trim().split(/\s+/).length <= 5) { out.nombre = l; continue; }
+    if (out.direccion && !out.comuna && /^[A-Za-zÁÉÍÓÚÑáéíóúñ ]{3,30}$/.test(l)) { out.comuna = l; continue; }
+  }
+  // comuna respondida después («¿comuna?» → «Las Condes»)
+  if (!out.comuna) {
+    const all = msgs.slice(); const qi = all.map((m, i) => (m.direction === 'out' && /comuna/i.test(m.text || '') ? i : -1)).filter((i) => i >= 0).pop();
+    if (qi !== undefined) { const a = all.slice(qi + 1).find((m) => m.direction === 'in' && /^[A-Za-zÁÉÍÓÚÑáéíóúñ ]{3,30}$/.test((m.text || '').trim())); if (a) out.comuna = a.text.trim(); }
+  }
+  return out;
 }
 
 
