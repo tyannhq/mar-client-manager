@@ -1278,6 +1278,12 @@ async function api(req, env, ctx, url) {
       } catch (e) { out.push({ label, status: 0, body: shortErr(e) }); }
     };
     for (const acc of accs) {
+      const st = await env.DB.prepare("SELECT COUNT(*) AS n, MAX(last_msg_at) AS last, SUM(CASE WHEN username IS NULL OR username = '' THEN 1 ELSE 0 END) AS sinu FROM contacts WHERE account_id = ?").bind(acc.id).first();
+      out.push({ label: '@' + (acc.username || '?') + ' · guardado en el sistema', status: 'id ' + acc.id + (acc.page_id ? ' · página ' + acc.page_id : ' · sin página'), body: (st.n || 0) + ' chats guardados · ' + (st.sinu || 0) + ' sin usuario · último mensaje: ' + (st.last ? new Date(st.last).toISOString().slice(0, 16).replace('T', ' ') : 'ninguno') });
+    }
+    const orphan = await env.DB.prepare("SELECT account_id, COUNT(*) AS n FROM contacts WHERE account_id NOT IN (SELECT id FROM accounts) AND id NOT LIKE 'wa:%' GROUP BY account_id").all();
+    for (const o of orphan.results || []) out.push({ label: 'Chats con una cuenta que no está conectada', status: 'id ' + o.account_id, body: o.n + ' chats' });
+    for (const acc of accs) {
       const who = '@' + (acc.username || acc.id);
       const tk = acc.token;
       if (SECRET(env)) await probe(who + ' · permisos del token', GRAPH + '/debug_token?input_token=' + encodeURIComponent(tk) + '&access_token=' + encodeURIComponent(IGID(env) + '|' + SECRET(env)), null);
