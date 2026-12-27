@@ -261,3 +261,15 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(n === 1, 'mensaje enviado desde el sistema no queda repetido cuando llega su copia: ' + n);
   globalThis.fetch = prev;
 }
+// ---- completar usuarios que faltan para reconocer las dos cuentas ----
+{
+  const prev = globalThis.fetch;
+  globalThis.fetch = async (u) => { u = String(u); if (u.includes('/sinu1?')) return new Response(JSON.stringify({ username: 'aide.prueba', name: 'Aide' }), { status: 200 }); return new Response(JSON.stringify({ error: { message: 'no' } }), { status: 400 }); };
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, platform) VALUES ('sinu1', '17842', NULL, ?, 'instagram')").run(Date.now() - 86400e3);
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, platform) VALUES ('conu1', '17841', 'aide.prueba', ?, 'instagram')").run(Date.now());
+  const r = (await call('/api/fill-usernames', {})).d;
+  ok(r.filled >= 1 && (await call('/api/contacts/conu1')).d.twins.some((t) => t.id === 'sinu1'), 'completa el usuario que faltaba y reconoce a la clienta en las dos cuentas: ' + JSON.stringify(r));
+  const r2 = (await call('/api/fill-usernames', {})).d;
+  ok(r2.left === 0, 'no vuelve a preguntar por los que Meta no entrega');
+  globalThis.fetch = prev;
+}

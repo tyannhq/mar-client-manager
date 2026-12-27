@@ -657,7 +657,7 @@ async function viewSettings() {
     <div class="card" style="margin-bottom:14px"><h2>Cuentas de Instagram</h2>
     ${a.accounts.map((x) => `<div class="row" style="padding:6px 0"><span class="chip ig">@${esc(x.username || x.id)}</span><span class="small mute grow">${x.token_expires ? 'permiso vence ' + new Date(x.token_expires).toLocaleDateString('es-CL') : 'conectada, el permiso no vence'}</span></div>`).join('') || '<p class="mute">Ninguna conectada todavía.</p>'}
     <p class="small mute">Presiona el botón, entra con tu Facebook o Instagram y marca las cuentas de Instagram de la tienda. Puedes marcar las dos de una vez.</p>
-    <select id="impd" style="width:auto"><option value="48">de hoy y ayer</option><option value="168">de la última semana</option><option value="720" selected>del último mes</option></select> <button class="sec" id="imp48" ${a.accounts.length ? '' : 'disabled'}>Traer chats</button> <button class="sec" id="whk" ${a.accounts.length ? '' : 'disabled'}>Revisar avisos de mensajes nuevos</button> <button class="sec" id="diag" ${a.accounts.length ? '' : 'disabled'}>Diagnóstico</button> <button id="conn" ${a.appIdSet && a.secretSet ? '' : 'disabled'}>Conectar cuenta de Instagram</button>
+    <select id="impd" style="width:auto"><option value="48">de hoy y ayer</option><option value="168">de la última semana</option><option value="720">del último mes</option><option value="2160">de los últimos 3 meses</option><option value="4380" selected>de los últimos 6 meses</option><option value="8760">del último año</option></select> <button class="sec" id="imp48" ${a.accounts.length ? '' : 'disabled'}>Traer chats</button> <button class="sec" id="whk" ${a.accounts.length ? '' : 'disabled'}>Revisar avisos de mensajes nuevos</button> <button class="sec" id="diag" ${a.accounts.length ? '' : 'disabled'}>Diagnóstico</button> <button id="conn" ${a.appIdSet && a.secretSet ? '' : 'disabled'}>Conectar cuenta de Instagram</button>
     ${a.appIdSet && a.secretSet ? '' : '<p class="small" style="color:var(--red)">Falta la clave secreta de la app o la configuración de inicio de sesión en Cloudflare.</p>'}
     <p class="small mute">Datos para la app de Meta · Redirect: <code>${esc(a.redirect)}</code> · Webhook: <code>${esc(a.webhook)}</code> · Palabra de verificación: <code>${esc(a.verify || 'aparece cuando esté la clave secreta')}</code> <button class="cp" id="cpv">Copiar</button> · IA para resumir problemas: ${a.aiSet ? 'activa' : 'no conectada (usa palabras clave)'}</p></div>
     <div class="card" style="margin-bottom:14px"><h2>Respuestas automáticas</h2>
@@ -678,17 +678,25 @@ async function viewSettings() {
     // Cada vuelta trae un pedazo (Cloudflare limita las consultas por vuelta); se repite sola hasta terminar
     const tot = { convs: 0, msgs: 0, upToDate: 0, halved: 0, errors: [], seen: [], accounts: 0, incomplete: false };
     try {
-      for (let vuelta = 1; vuelta <= 25; vuelta++) {
+      for (let vuelta = 1; vuelta <= 60; vuelta++) {
         $('#imp48').textContent = 'Trayendo chats… vuelta ' + vuelta + ' (' + tot.convs + ' chats, ' + tot.msgs + ' mensajes)';
         const r = await api('/api/import-history', { hours });
         tot.convs += r.convs; tot.msgs += r.msgs; tot.upToDate = r.upToDate; tot.halved += r.halved || 0; tot.accounts = r.accounts;
         tot.errors.push(...r.errors); tot.seen = r.seen || []; tot.incomplete = r.incomplete;
         if (!r.incomplete) break;
       }
+      // Después, completa los usuarios de Instagram que falten, para reconocer a las clientas de las dos cuentas
+      let fu = { both: 0 };
+      for (let v = 1; v <= 40; v++) {
+        $('#imp48').textContent = 'Reconociendo clientas de las dos cuentas… (' + v + ')';
+        try { fu = await api('/api/fill-usernames', {}); } catch (e) { break; }
+        if (!fu.left || !fu.checked) break;
+      }
+      tot.both = fu.both || 0;
       const r = tot;
       const extra = (r.upToDate ? `<p>${r.upToDate} conversaciones ya estaban al día.</p>` : '') + (r.incomplete ? '<p><b>Quedan más chats por traer:</b> presiona el botón otra vez y sigue donde quedó.</p>' : '<p style="color:var(--green)"><b>Listo: se trajo todo lo de ese período.</b></p>') + (r.halved ? `<p class="small mute">Meta pidió traer menos datos por vez ${r.halved} veces; se pidió de a menos y se siguió.</p>` : '');
       const det = (r.seen || []).map((x) => `<li><b>${esc(x.account)}</b>: Meta mostró ${x.listed} chats en la última vuelta${x.newest ? ' (el más reciente: ' + esc(dt(x.newest)) + ')' : ''}.<br><span class="mute">${esc(x.via.join(' · '))}</span></li>`).join('');
-      modal(`<h2>Traer chats ${esc(label)}</h2><p><b>${r.convs}</b> conversaciones y <b>${r.msgs}</b> mensajes nuevos traídos de ${r.accounts} cuenta(s).</p>${extra}${det ? `<p class="small"><b>Lo que respondió Meta:</b></p><ul class="small">${det}</ul>` : ''}
+      modal(`<h2>Traer chats ${esc(label)}</h2><p><b>${r.convs}</b> conversaciones y <b>${r.msgs}</b> mensajes nuevos traídos de ${r.accounts} cuenta(s).</p><p><b>${r.both}</b> clientas tienen chat con las dos cuentas.</p>${extra}${det ? `<p class="small"><b>Lo que respondió Meta:</b></p><ul class="small">${det}</ul>` : ''}
         ${r.errors.length ? `<p style="color:var(--red)"><b>Errores:</b></p><ul class="small">${r.errors.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="small" style="color:var(--green)">Sin errores.</p>'}<div class="row"><span class="grow"></span><button id="mx">Listo</button></div>`, (w) => { w.querySelector('#mx').onclick = () => w.remove(); });
     } catch (e) { toast(e.message); }
     viewSettings();

@@ -120,6 +120,7 @@ const MIGRATIONS = [
   'ALTER TABLE contacts ADD COLUMN phone TEXT',
   'ALTER TABLE accounts ADD COLUMN page_id TEXT',
   'ALTER TABLE contacts ADD COLUMN hist_from INTEGER',
+  'ALTER TABLE contacts ADD COLUMN no_profile INTEGER',
   // Limpia mensajes repetidos: la copia de Instagram de un mensaje que ya se había enviado desde el sistema
   "DELETE FROM messages WHERE direction = 'out' AND sent_by = 'app' AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.contact_id = messages.contact_id AND m2.direction = 'out' AND m2.sent_by <> 'app' AND m2.text = messages.text AND ABS(m2.ts - messages.ts) < 180000)",
 ];
@@ -209,7 +210,13 @@ async function fetchProfile(env, accountId, igsid) {
   try {
     const acc = await env.DB.prepare('SELECT token FROM accounts WHERE id = ?').bind(accountId).first();
     if (!acc) return {};
-    return await igFetch('/' + igsid + '?fields=name,username', acc.token);
+    try { const p = await igFetch('/' + igsid + '?fields=name,username', acc.token); if (p && p.username) return p; } catch (e) { /* se prueba con la página */ }
+    const full = await env.DB.prepare('SELECT page_id, token FROM accounts WHERE id = ?').bind(accountId).first();
+    if (full && full.page_id) {
+      const pg = await igFetch('/' + full.page_id + '?fields=access_token', full.token);
+      return await igFetch('/' + igsid + '?fields=name,username', pg.access_token || full.token);
+    }
+    return {};
   } catch (e) {
     return {};
   }
@@ -608,7 +615,9 @@ async function importConversation(env, acc, cv, since, budget, token) {
   const other = ((cv.participants && cv.participants.data) || []).find((x) => String(x.id) !== String(acc.id) && x.username !== acc.username);
   if (!other) return { skip: 'sin_clienta' };
   const cid = String(other.id);
-  const prev = await env.DB.prepare('SELECT last_msg_at, hist_from FROM contacts WHERE id = ?').bind(cid).first();
+  const prev = await env.DB.prepare('SELECT last_msg_at, hist_from, username FROM contacts WHERE id = ?').bind(cid).first();
+  // Guarda el usuario de Instagram si faltaba (con él se reconoce a la misma clienta en las dos cuentas)
+  if (prev && !prev.username && other.username) await env.DB.prepare('UPDATE contacts SET username = ?, name = COALESCE(name, ?) WHERE id = ?').bind(other.username, other.name || null, cid).run();
   // Si ya tenemos el último mensaje y la historia hasta la fecha pedida, no se vuelve a pedir (así cada vuelta avanza)
   if (prev && prev.last_msg_at && prev.last_msg_at >= Date.parse(cv.updated_time) - 1000 && prev.hist_from && prev.hist_from <= since) return { skip: 'al_dia' };
 
@@ -1238,8 +1247,21 @@ async function api(req, env, ctx, url) {
   if (!isAdmin) return bad('Esta parte es solo para la administradora', 403);
 
   if (path === '/api/import-history' && method === 'POST') {
-    const r = await importHistory(env, Math.min(720, Math.max(1, Number(body.hours) || 48)));
+    const r = await importHistory(env, Math.min(8760, Math.max(1, Number(body.hours) || 48)));
     return json({ ok: true, ...r });
+  }
+  if (path === '/api/fill-usernames' && method === 'POST') {
+    // Completa el usuario de Instagram de las clientas que no lo tienen (de a 25 por vuelta)
+    const rows = (await env.DB.prepare("SELECT id, account_id FROM contacts WHERE (username IS NULL OR username = '') AND COALESCE(platform, 'instagram') <> 'whatsapp' AND id NOT LIKE 'wa:%' AND COALESCE(no_profile, 0) = 0 LIMIT 25").all()).results || [];
+    let filled = 0;
+    for (const c of rows) {
+      const p = await fetchProfile(env, c.account_id, c.id);
+      if (p && p.username) { await env.DB.prepare('UPDATE contacts SET username = ?, name = COALESCE(name, ?) WHERE id = ?').bind(p.username, p.name || null, c.id).run(); filled++; }
+      else await env.DB.prepare('UPDATE contacts SET no_profile = 1 WHERE id = ?').bind(c.id).run();
+    }
+    const left = (await env.DB.prepare("SELECT COUNT(*) AS n FROM contacts WHERE (username IS NULL OR username = '') AND COALESCE(platform, 'instagram') <> 'whatsapp' AND id NOT LIKE 'wa:%' AND COALESCE(no_profile, 0) = 0").first()).n;
+    const both = (await env.DB.prepare("SELECT COUNT(DISTINCT LOWER(c.username)) AS n FROM contacts c JOIN contacts c2 ON LOWER(c2.username) = LOWER(c.username) AND c2.account_id <> c.account_id WHERE c.username IS NOT NULL AND c.username <> ''").first()).n;
+    return json({ ok: true, checked: rows.length, filled, left, both });
   }
   if (path === '/api/diagnostico' && method === 'POST') {
     // Pregunta a Meta qué ve la conexión guardada (sin mostrar nunca el token)
