@@ -385,3 +385,15 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const max = db.prepare('SELECT MAX(last_msg_at) AS t FROM contacts').get().t;
   ok(p && p.t === max, 'pulse entrega la hora del último mensaje');
 }
+// ---- planilla: falta en abonos y pedidos anulados ----
+{
+  const key = (await call('/api/settings')).d.export_url.split('key=')[1];
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at) VALUES ('o-ab9', 'man1', '17841', 'Cartera', 100000, 'no_pagado', ?)").run(Date.now());
+  db.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind) VALUES ('man:ab9', 'man1', 'o-ab9', 30000, 'confirmado', ?, 'transferencia')").run(Date.now());
+  let d = (await call('/export/ventas?key=' + key)).d;
+  const r = d.rows.find((x) => x.id === 'o:o-ab9');
+  ok(r && r.pago === 'ABONADO $30.000 · FALTA $70.000', 'abono muestra cuánto falta: ' + (r && r.pago));
+  ok((await call('/api/orders/o-ab9/anular', {})).s === 200, 'anula pedido');
+  d = (await call('/export/ventas?key=' + key)).d;
+  ok(!d.rows.find((x) => x.id === 'o:o-ab9') && d.anulados.includes('o:o-ab9'), 'pedido anulado sale de la planilla y queda en la lista de anulados');
+}

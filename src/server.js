@@ -798,7 +798,7 @@ async function ventasRows(env) {
   const since = now() - 60 * 86400e3;
   const KN = { mercadopago: 'MP LINK', transferencia: 'TRANSFERENCIA', efectivo: 'EFECTIVO', tarjeta: 'TARJETA' };
   const ACC = { fashionstorevr: 'FASHION STORE VR', fashionistbymar: 'FASHIONIST BY MAR' };
-  const orders = (await env.DB.prepare("SELECT o.*, c.username, c.name, a.username AS acc FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = c.account_id WHERE o.created_at > ? AND o.status <> 'rechazado' ORDER BY o.created_at").bind(since).all()).results || [];
+  const orders = (await env.DB.prepare("SELECT o.*, c.username, c.name, a.username AS acc FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = c.account_id WHERE o.created_at > ? AND o.status NOT IN ('rechazado', 'anulado') ORDER BY o.created_at").bind(since).all()).results || [];
   const pays = (await env.DB.prepare("SELECT p.*, c.username, c.name, a.username AS acc FROM mp_payments p JOIN contacts c ON c.id = p.contact_id LEFT JOIN accounts a ON a.id = c.account_id WHERE p.ts > ? AND p.status IN ('aprobado', 'confirmado', 'por_revisar') ORDER BY p.ts").bind(since).all()).results || [];
   const who = (x) => String(x.username || x.name || 'CLIENTA').toUpperCase();
   const det = (ps, acc) => ps.map((p) => (KN[p.kind] || 'PAGO') + ' ' + cl(p.ts) + (p.amount ? ' · ' + fmtMoney(p.amount) : '') + (p.ref ? ' · N° ' + p.ref : '') + (p.status === 'por_revisar' ? ' · COMPROBANTE POR REVISAR' : '')).join(' / ') + (acc ? ' · POR ' + (ACC[acc] || '@' + acc.toUpperCase()) : '');
@@ -809,7 +809,7 @@ async function ventasRows(env) {
     const paid = ps.filter((p) => p.status !== 'por_revisar').reduce((a, p) => a + (p.amount || 0), 0);
     let pago, color;
     if (o.status === 'pagado' || (o.total && paid >= o.total)) { pago = 'PAGADO'; color = 'verde'; }
-    else if (paid > 0) { pago = 'ABONADO ' + fmtMoney(paid); color = 'celeste'; }
+    else if (paid > 0) { pago = 'ABONADO ' + fmtMoney(paid) + (o.total ? ' · FALTA ' + fmtMoney(o.total - paid) : ''); color = 'celeste'; }
     else if (o.status === 'por_revisar' || ps.length) { pago = 'POR REVISAR'; color = 'amarillo'; }
     else if (o.status === 'ofrecido') { pago = 'OFRECIDO'; color = 'blanco'; }
     else { pago = 'NO PAGADO'; color = 'blanco'; }
@@ -822,7 +822,7 @@ async function ventasRows(env) {
     const due = (ps.find((p) => p.total_due) || {}).total_due || 0;
     const paid = ps.filter((p) => p.status !== 'por_revisar').reduce((a, p) => a + (p.amount || 0), 0);
     const full = due ? paid >= due : paid > 0;
-    rows.push({ id: 'c:' + cid + ':' + ps[0].id, nombre: who(ps[0]), producto: '', monto: due || paid, pago: !paid ? 'POR REVISAR' : full ? 'PAGADO' : 'ABONADO ' + fmtMoney(paid), color: !paid ? 'amarillo' : full ? 'verde' : 'celeste', detalle: det(ps, ps[0].acc), fecha: ps[0].ts });
+    rows.push({ id: 'c:' + cid + ':' + ps[0].id, nombre: who(ps[0]), producto: '', monto: due || paid, pago: !paid ? 'POR REVISAR' : full ? 'PAGADO' : 'ABONADO ' + fmtMoney(paid) + (due ? ' · FALTA ' + fmtMoney(due - paid) : ''), color: !paid ? 'amarillo' : full ? 'verde' : 'celeste', detalle: det(ps, ps[0].acc), fecha: ps[0].ts });
   }
   rows.sort((a, b) => a.fecha - b.fecha);
   return rows;
@@ -1248,6 +1248,13 @@ async function api(req, env, ctx, url) {
   if (path === '/api/orders') {
     const rows = await env.DB.prepare("SELECT o.*, c.username, c.name, a.username AS account_username, u.name AS created_by_name, r.name AS reviewed_by_name, f.id AS f_id, f.nombre AS f_nombre, f.rut AS f_rut, f.telefono AS f_telefono, f.direccion AS f_direccion, f.comuna AS f_comuna, f.mail AS f_mail, f.obs AS f_obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = o.account_id LEFT JOIN users u ON u.id = o.created_by LEFT JOIN users r ON r.id = o.reviewed_by LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status IN ('no_pagado','por_revisar','pagado') ORDER BY o.updated_at DESC LIMIT 300").all();
     return json({ orders: rows.results || [] });
+  }
+  // Anular un pedido (repetido o registrado por error): sale de la planilla
+  const mCan = path.match(/^\/api\/orders\/([^/]+)\/anular$/);
+  if (mCan && method === 'POST') {
+    if (!isAdmin) return bad('Solo la administradora anula pedidos', 403);
+    await env.DB.prepare("UPDATE orders SET status = 'anulado', updated_at = ? WHERE id = ?").bind(now(), mCan[1]).run();
+    return json({ ok: true });
   }
   const mOrd = path.match(/^\/api\/orders\/([^/]+)\/(confirm|reject|reviewing)$/);
   if (mOrd && method === 'POST') {
@@ -1696,7 +1703,8 @@ export default {
       if (url.pathname === '/export/ventas') {
         const k = await getSetting(env, 'export_key', '');
         if (!k || url.searchParams.get('key') !== k) return new Response('no autorizado', { status: 403 });
-        return json({ rows: await ventasRows(env), at: now() });
+        const an = ((await env.DB.prepare("SELECT id FROM orders WHERE created_at > ? AND status IN ('rechazado', 'anulado')").bind(now() - 60 * 86400e3).all()).results || []).map((x) => 'o:' + x.id);
+        return json({ rows: await ventasRows(env), anulados: an, at: now() });
       }
       if (url.pathname.startsWith('/api/')) return await api(req, env, ctx, url);
       return new Response(CLIENT_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' } });
