@@ -937,7 +937,9 @@ async function api(req, env, ctx, url) {
     where += url.searchParams.get('canal') === 'whatsapp' ? " AND c.platform = 'whatsapp'" : " AND COALESCE(c.platform, 'instagram') <> 'whatsapp'";
     if (filter === 'sin_responder') where += ' AND c.waiting_since IS NOT NULL';
     else if (['pregunta', 'compra', 'pago', 'problema'].includes(filter)) where += ' AND c.tag = \'' + filter + '\'';
-    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(q, q).all();
+    // La misma clienta (mismo usuario de Instagram) puede tener chat con las dos cuentas de la tienda
+    const twin = "FROM contacts c2 LEFT JOIN accounts a2 ON a2.id = c2.account_id WHERE c.username IS NOT NULL AND c.username <> '' AND LOWER(c2.username) = LOWER(c.username) AND c2.account_id <> c.account_id ORDER BY c2.last_msg_at DESC LIMIT 1";
+    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(q, q).all();
     return json({ contacts: rows.results || [] });
   }
   const mContact = path.match(/^\/api\/contacts\/([^/]+)$/);
@@ -945,10 +947,13 @@ async function api(req, env, ctx, url) {
     const c = await env.DB.prepare('SELECT c.*, a.username AS account_username FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE c.id = ?').bind(mContact[1]).first();
     if (!c) return bad('No existe', 404);
     const msgs = await env.DB.prepare('SELECT m.*, u.name AS user_name FROM messages m LEFT JOIN users u ON u.id = m.sent_by WHERE m.contact_id = ? ORDER BY m.ts DESC LIMIT 100').bind(c.id).all();
-    const orders = await env.DB.prepare('SELECT * FROM orders WHERE contact_id = ? ORDER BY created_at DESC').bind(c.id).all();
+    const twins = c.username && !isWa(c) ? ((await env.DB.prepare("SELECT c2.id, c2.last_msg_at, c2.last_in_at, c2.last_text, a2.username AS account_username FROM contacts c2 LEFT JOIN accounts a2 ON a2.id = c2.account_id WHERE c2.username IS NOT NULL AND LOWER(c2.username) = LOWER(?) AND c2.account_id <> ? ORDER BY c2.last_msg_at DESC").bind(c.username, c.account_id).all()).results || []) : [];
+    const ids = [c.id, ...twins.map((t) => t.id)];
+    // Pedidos de las dos cuentas, para no perder un comprobante enviado por la otra
+    const orders = await env.DB.prepare('SELECT o.*, a.username AS account_username FROM orders o LEFT JOIN contacts k ON k.id = o.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE o.contact_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY o.created_at DESC').bind(...ids).all();
     const cs = await env.DB.prepare("SELECT * FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(c.id).first();
     const ficha = c.username ? await env.DB.prepare('SELECT * FROM clients WHERE ukey = ?').bind(c.username.toLowerCase()).first() : null;
-    return json({ contact: c, messages: (msgs.results || []).reverse(), orders: orders.results || [], openCase: cs || null, ficha: ficha || null });
+    return json({ contact: c, messages: (msgs.results || []).reverse(), orders: orders.results || [], openCase: cs || null, ficha: ficha || null, twins });
   }
   const mSend = path.match(/^\/api\/contacts\/([^/]+)\/send$/);
   if (mSend && method === 'POST') {

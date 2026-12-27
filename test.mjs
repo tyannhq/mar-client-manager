@@ -237,3 +237,15 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const r = await call('/api/contacts/vieja1/send', { text: 'hola' });
   ok(r.s === 409 && /24 horas/.test(r.d.error || JSON.stringify(r.d)), 'más de 24 horas: explica que hay que responder desde la app de Instagram');
 }
+// ---- misma clienta en las dos cuentas ----
+{
+  db.prepare("INSERT OR IGNORE INTO accounts (id, username, token, token_expires) VALUES ('17842','fashionistbymar','tok2',?)").run(Date.now()+50*86400e3);
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, last_text, platform) VALUES ('jp-a', '17841', 'juanita.perez', ?, 'hola', 'instagram')").run(Date.now() - 5 * 86400e3);
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, last_text, platform) VALUES ('jp-b', '17842', 'Juanita.Perez', ?, 'te mando el comprobante', 'instagram')").run(Date.now() - 3600e3);
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at) VALUES ('o-jp', 'jp-b', '17842', 'Vestido', 1, 'pagado', ?)").run(Date.now());
+  const l = (await call('/api/contacts?q=juanita')).d.contacts;
+  const a = l.find((c) => c.id === 'jp-a');
+  ok(a && a.other_account === 'fashionistbymar' && a.other_last_msg_at > a.last_msg_at, 'la lista marca la clienta con chat en las dos cuentas');
+  const d = (await call('/api/contacts/jp-a')).d;
+  ok(d.twins.length === 1 && d.twins[0].id === 'jp-b' && d.orders.some((o) => o.id === 'o-jp' && o.account_username === 'fashionistbymar'), 'el chat muestra la otra cuenta y sus pedidos');
+}

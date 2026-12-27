@@ -45,6 +45,8 @@ h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:0 0 10px}
 .actions{display:flex;gap:6px;flex-wrap:wrap;padding:0 10px 10px}
 .canal{display:flex;gap:6px;padding:12px 12px 0}.canal button{flex:1;background:#f5f0f2;color:var(--ink);font-weight:600}.canal button.on.ig{background:var(--rose);color:#fff}.canal button.on.wsp{background:var(--green);color:#fff}
 .wsp-reply{border-top:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.chip.both{background:#fff3cd;color:#7a5600}
+.twin{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:8px;padding:8px 10px;border-radius:10px;background:#fff3cd;color:#5c4300;font-size:13px}
 a.btn-wsp{display:inline-block;background:#25a244;color:#fff;font-weight:700;border-radius:10px;padding:10px 16px;text-decoration:none}
 a.btn-ig{display:inline-block;background:var(--pink,#c2557a);color:#fff;font-weight:700;border-radius:10px;padding:10px 16px;text-decoration:none}
 .side{overflow:auto}.side .blk{margin-bottom:14px}
@@ -98,6 +100,8 @@ const dur = (s) => { if (s == null) return '—'; if (s < 60) return s + ' s'; c
 const mins = (m) => Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
 const TAGS = { pregunta: 'Pregunta de producto', compra: 'Quiere comprar', pago: 'Pagó', problema: 'Problema', mayorista: 'Mayorista' };
 const acct = (u) => u ? '@' + u : 'Instagram';
+const ACCT_NAMES = { fashionistbymar: 'Fashionista by Mar', fashionstorevr: 'Fashion Store BR' };
+const acctName = (u) => ACCT_NAMES[String(u || '').toLowerCase()] || acct(u);
 const isWa = (c) => !!c && (c.platform === 'whatsapp' || String(c.id || '').startsWith('wa:'));
 const waNum = (c) => String((c && (c.phone || String(c.id || '').replace(/^wa:/, ''))) || '').replace(/[^0-9]/g, '');
 const waWho = (c) => c.name ? c.name + ' · +' + waNum(c) : '+' + waNum(c);
@@ -249,7 +253,7 @@ async function loadList() {
   const el = $('#items'); if (!el) return;
   el.innerHTML = d.contacts.length ? d.contacts.map((c) => `<div class="item ${c.id === state.contactId ? 'on' : ''}" data-id="${esc(c.id)}">
     <div class="row"><span class="u grow">${esc(isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta')))}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
-    <div class="row" style="gap:5px;margin:3px 0">${isWa(c) ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">escribe a ${esc(acct(c.account_username))}</span>`}${c.tag ? `<span class="chip ${c.tag}">${TAGS[c.tag] || c.tag}</span>` : ''}</div>
+    <div class="row" style="gap:5px;margin:3px 0">${isWa(c) ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">escribe a ${esc(acct(c.account_username))}</span>`}${c.other_account ? `<span class="chip both" title="También tiene chat con ${esc(acctName(c.other_account))}">Dos cuentas · reciente: ${esc(acctName((c.other_last_msg_at || 0) > (c.last_msg_at || 0) ? c.other_account : c.account_username))}</span>` : ''}${c.tag ? `<span class="chip ${c.tag}">${TAGS[c.tag] || c.tag}</span>` : ''}</div>
     <div class="t">${esc(c.last_text || '')}</div>${c.waiting_since ? `<div class="wait">Esperando respuesta hace ${ago(c.waiting_since)}</div>` : ''}</div>`).join('') : '<div class="empty">No hay conversaciones aquí</div>';
   el.querySelectorAll('.item').forEach((i) => i.onclick = () => { state.contactId = i.dataset.id; el.querySelectorAll('.item').forEach((x) => x.classList.toggle('on', x === i)); openChat(i.dataset.id, true); });
 }
@@ -272,7 +276,9 @@ async function openChat(id, force) {
     return;
   }
   chat.innerHTML = `<div class="head"><div class="row"><b class="grow">${esc(who)}</b>${c.name && c.username ? `<span class="mute small">${esc(c.name)}</span>` : ''}</div>
-    <div class="row small" style="gap:6px;margin-top:4px"><span class="chip ig">Instagram · escribe a ${esc(acct(c.account_username))}</span>${c.waiting_since ? `<span class="wait">esperando hace ${ago(c.waiting_since)}</span>` : ''}</div></div>
+    <div class="row small" style="gap:6px;margin-top:4px"><span class="chip ig">Instagram · escribe a ${esc(acct(c.account_username))}</span>${c.waiting_since ? `<span class="wait">esperando hace ${ago(c.waiting_since)}</span>` : ''}</div>
+    ${(d.twins || []).length ? (() => { const t = d.twins[0]; const recent = (t.last_msg_at || 0) > (c.last_msg_at || 0) ? t.account_username : c.account_username;
+      return `<div class="twin"><div><b>Esta clienta tiene chat con las dos cuentas.</b><br>Conversación más reciente: <b>${esc(acctName(recent))}</b>${recent === t.account_username ? ' (' + esc(ago(t.last_msg_at)) + ')' : ' (esta)'}</div><button class="sec" id="b-twin" data-id="${esc(t.id)}">Ver chat en ${esc(acctName(t.account_username))}</button></div>`; })() : ''}</div>
     <div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div>
     <div class="actions"><button class="sec" id="b-offer">Ofrecer pedido</button><button class="sec" id="b-order">Registrar compra</button><button class="sec" id="b-pick">Cliente retira</button>
     <select id="b-tag" style="width:auto"><option value="">Etiqueta…</option>${Object.entries(TAGS).map(([k, l]) => `<option value="${k}" ${c.tag === k ? 'selected' : ''}>${l}</option>`).join('')}<option value="">Quitar etiqueta</option></select></div>
@@ -287,6 +293,7 @@ async function openChat(id, force) {
     if ($('#send')) $('#send').disabled = false;
   };
   if ($('#send')) $('#send').onclick = send; if ($('#txt')) $('#txt').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+  if ($('#b-twin')) $('#b-twin').onclick = (e) => { state.contactId = e.target.dataset.id; openChat(state.contactId, true); loadList(); };
   $('#b-tag').onchange = async (e) => { await api('/api/contacts/' + encodeURIComponent(id) + '/tag', { tag: e.target.value }); toast('Etiqueta guardada'); loadList(); openChat(id, true); };
   $('#b-offer').onclick = () => orderModal(id, 'offer');
   $('#b-order').onclick = () => orderModal(id, 'order');
@@ -307,7 +314,7 @@ function renderSide(d) {
     ${falt.length ? `<div class="warn" style="margin-top:6px">Para el preingreso falta: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green);font-weight:700;margin-top:6px">Datos listos para preingreso</div>'}
     <div class="row" style="gap:6px;margin-top:8px">${f ? '<button class="sec" id="fcopy">Copiar ficha</button>' : ''}<button class="sec" id="fedit">${f ? 'Editar' : 'Crear ficha'}</button></div></div>`+`
     ${d.openCase ? `<div class="card blk" style="border-color:var(--red)"><h2 style="color:var(--red)">Caso abierto</h2><div class="small">${esc(d.openCase.summary || '')}</div><p></p><button class="sec" id="gocase">Ver caso</button></div>` : ''}
-    <div class="card blk"><h2>Pedidos</h2>${d.orders.length ? d.orders.map((o) => `<div class="ord"><b>${esc(o.items)}</b><div class="row small"><span class="grow">${money(o.total)}</span><span class="chip">${st[o.status] || o.status}</span></div></div>`).join('') : '<div class="mute small">Sin pedidos</div>'}</div>`;
+    <div class="card blk"><h2>Pedidos</h2>${d.orders.length ? d.orders.map((o) => `<div class="ord"><b>${esc(o.items)}</b>${(d.twins || []).length && o.account_username ? `<div class="small mute">por ${esc(acctName(o.account_username))}</div>` : ''}<div class="row small"><span class="grow">${money(o.total)}</span><span class="chip">${st[o.status] || o.status}</span></div></div>`).join('') : '<div class="mute small">Sin pedidos</div>'}</div>`;
   if ($('#fcopy')) $('#fcopy').onclick = () => copy(fichaTexto(f));
   $('#fedit').onclick = () => clientModal(f || Object.assign({ usuario: d.contact.username || '', nombre: d.contact.name || '', red: isWa(d.contact) ? 'WhatsApp' : 'Instagram', telefono: isWa(d.contact) ? waNum(d.contact) : '' }, datosDesdeMensajes(d.messages)), () => openChat(d.contact.id, true));
   if ($('#gocase')) $('#gocase').onclick = () => { state.caseId = d.openCase.id; state.view = 'problemas'; location.hash = 'problemas'; render(); };
