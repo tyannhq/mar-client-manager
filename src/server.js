@@ -1858,6 +1858,25 @@ async function oauthCallback(req, env, url) {
     if (!d1.access_token) throw new Error((d1.error && d1.error.message) || 'Meta no entregó el permiso');
     const accs = await listIgAccounts(d1.access_token);
     if (!accs.length) throw new Error('No se eligió ninguna cuenta de Instagram');
+    // Lecturas simples con cada permiso pedido (Meta exige ver al menos una llamada de cada uno para la revisión de la app)
+    try {
+      const ut = d1.access_token;
+      await Promise.allSettled([
+        igFetch('/me?fields=id,name', ut),                       // public_profile
+        igFetch('/me/accounts?fields=id,name&limit=25', ut),      // pages_show_list
+        igFetch('/me/businesses?fields=id,name&limit=25', ut),    // business_management
+      ]);
+      const pages = await igFetch('/me/accounts?fields=id,access_token,instagram_business_account{id}&limit=50', ut).catch(() => ({ data: [] }));
+      for (const pg of (pages.data || [])) {
+        if (!pg.access_token) continue;
+        await Promise.allSettled([
+          igFetch('/' + pg.id + '?fields=name,fan_count', pg.access_token),          // pages_read_engagement
+          igFetch('/' + pg.id + '/subscribed_apps', pg.access_token),                // pages_manage_metadata
+          pg.instagram_business_account ? igFetch('/' + pg.instagram_business_account.id + '?fields=username,name', pg.access_token) : null, // instagram_basic
+          pg.instagram_business_account ? igFetch('/' + pg.instagram_business_account.id + '/conversations?platform=instagram&limit=1', pg.access_token) : null, // instagram_manage_messages
+        ]);
+      }
+    } catch (e) { /* solo son pruebas */ }
     const names = [];
     // Se agregan o actualizan las cuentas elegidas; las que ya estaban conectadas se quedan
     for (const a of accs) {
