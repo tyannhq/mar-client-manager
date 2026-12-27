@@ -53,7 +53,7 @@ h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:0 0 10px}
 a.btn-wsp{display:inline-block;background:#25a244;color:#fff;font-weight:700;border-radius:10px;padding:10px 16px;text-decoration:none}
 a.btn-ig{display:inline-block;background:var(--pink,#c2557a);color:#fff;font-weight:700;border-radius:10px;padding:10px 16px;text-decoration:none}
 .side{overflow:auto}.side .blk{margin-bottom:14px}
-.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.cols{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
 .col h2{display:flex;justify-content:space-between}.ord{border:1px solid var(--line);border-radius:12px;padding:11px;margin-bottom:9px;background:#fff}
 .ord.risk{border-color:var(--red);background:#fff8f7}
 .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}.kpi .v{font-size:24px;font-weight:800}.kpi .l{font-size:12px;color:var(--mute)}
@@ -673,7 +673,7 @@ async function viewOrders() {
   const d = await api('/api/orders'); const admin = state.me.role === 'admin';
   const col = (st) => d.orders.filter((o) => o.status === st);
   const card = (o) => {
-    const risk = o.status === 'no_pagado' && Date.now() - (o.updated_at || o.created_at) > 48 * 3600e3;
+    const risk = o.status === 'no_pagado' && !o.paid_amt && Date.now() - (o.updated_at || o.created_at) > 48 * 3600e3;
     return `<div class="ord ${risk ? 'risk' : ''}"><div class="row"><b class="grow">${esc(o.username ? '@' + o.username : (o.name || 'Clienta'))}</b><b>${money(o.pay_method === 'tarjeta' ? Math.round(o.total * 1.05) : o.total)}</b></div>
       <div class="small">${esc(o.items)}</div><div class="small mute">escribe a ${esc(acct(o.account_username))} · ${o.pay_method ? esc(o.pay_method) : 'sin método aún'} · ${ago(o.updated_at || o.created_at)}</div>
       ${risk ? '<div class="small" style="color:var(--red);font-weight:700">Venta en riesgo: más de 2 días sin pagar</div>' : ''}
@@ -688,7 +688,7 @@ async function viewOrders() {
   };
   const colH = (t, arr, color) => `<div class="card col"><h2 style="color:${color}">${t}<span class="chip">${arr.length} · ${money(arr.reduce((s, o) => s + (o.total || 0), 0))}</span></h2>${arr.map(card).join('') || '<div class="empty">Nada aquí</div>'}</div>`;
   const ready = col('pagado').filter((o) => !o.shipped_at);
-  $('#main').innerHTML = `<div class="row"><h1 class="grow">Pedidos</h1><span class="small mute">${ready.length} pagados por preingresar · ${ready.filter((o) => !fichaFaltas(fichaDe(o)).length).length} con datos completos</span><button class="sec" id="dl">Descargar pagados para preingreso</button></div><div class="cols">${colH('No pagados', col('no_pagado'), 'var(--amber)')}${colH('Pago por revisar', col('por_revisar'), 'var(--blue)')}${colH('Pagados', col('pagado'), 'var(--green)')}</div>`;
+  $('#main').innerHTML = `<div class="row"><h1 class="grow">Pedidos</h1><span class="small mute">${ready.length} pagados por preingresar · ${ready.filter((o) => !fichaFaltas(fichaDe(o)).length).length} con datos completos</span><button class="sec" id="dl">Descargar pagados para preingreso</button></div><div class="cols">${colH('No pagados', col('no_pagado').filter((o) => !o.paid_amt), 'var(--amber)')}${colH('Abonados', col('no_pagado').filter((o) => o.paid_amt).concat(col('por_revisar').filter((o) => o.paid_amt)), '#3d85c6')}${colH('Pago por revisar', col('por_revisar').filter((o) => !o.paid_amt), 'var(--blue)')}${colH('Pagados', col('pagado'), 'var(--green)')}</div>`;
   $('#dl').onclick = () => download('pagados_para_preingreso.csv', [['USUARIO', 'CUENTA', 'PRODUCTOS', 'TOTAL', 'NOMBRE', 'RUT', 'TELÉFONO', 'DIRECCIÓN / SUCURSAL', 'COMUNA', 'MAIL', 'OBSERVACIONES', 'FALTA', 'BOLETA', 'N° BOLETA', 'ENVÍO POR']]
     .concat(ready.map((o) => { const f = fichaDe(o) || {}; return [o.username, acct(o.account_username), o.items, o.total, f.nombre, f.rut, f.telefono, f.direccion, f.comuna, f.mail, f.obs, fichaFaltas(fichaDe(o)).join(', '), o.boleta || 'por decidir', o.boleta_folio, o.courier]; })));
   const byId = (id) => d.orders.find((x) => x.id === id);
