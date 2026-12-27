@@ -43,7 +43,7 @@ const PROBLEM_RULES = [
 const BUY_RE = /(lo quiero|la quiero|me lo guardas|me la guardas|quiero comprar|c[oó]mo compro|lo compro|la compro|reserv)/i;
 const ASK_RE = /(precio|cu[aá]nto (vale|cuesta|sale)|tienen|talla|color|disponible|stock|queda)/i;
 // Regla de Instagram: desde un sistema externo solo se puede responder dentro de las 24 horas desde el último mensaje de la clienta
-const WINDOW_MSG = 'Pasaron más de 24 horas desde el último mensaje de esta clienta. Instagram no deja responder desde el sistema después de 24 horas: respóndele desde la app de Instagram (cuando ella vuelva a escribir, se puede responder de nuevo desde aquí).';
+const WINDOW_MSG = 'Instagram no dejó enviar este mensaje: pasaron más de 24 horas desde el último mensaje de esta clienta. Para responder hasta 7 días, Meta tiene que aprobar el permiso «agente humano» (está en el trámite de revisión de la app). Mientras tanto, respóndele desde la app de Instagram.';
 const WA_ONLY_APP = 'A las clientas de WhatsApp se les responde desde la app de WhatsApp, no desde el sistema.';
 
 // Palabra de verificación del webhook: sale de la clave secreta de la app (nadie la escribe a mano en Cloudflare)
@@ -215,7 +215,10 @@ async function sendInstagram(env, contact, message, sentBy) {
   if (isWa(contact)) throw new Error(WA_ONLY_APP); // nunca se responde WhatsApp desde el sistema
   const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(contact.account_id).first();
   if (!acc) throw new Error('La cuenta de Instagram no está conectada');
-  const data = await igSend(acc, { recipient: { id: contact.id }, message });
+  // Pasadas 24 h del último mensaje de la clienta, una persona puede responder hasta 7 días con la etiqueta «agente humano»
+  // (Meta tiene que aprobar el permiso Human Agent; si no está aprobado, Meta rechaza el envío y se avisa)
+  const late = contact.last_in_at && now() - contact.last_in_at > 24 * 3600e3 && sentBy && sentBy !== 'auto';
+  const data = await igSend(acc, late ? { recipient: { id: contact.id }, message, messaging_type: 'MESSAGE_TAG', tag: 'HUMAN_AGENT' } : { recipient: { id: contact.id }, message });
   const ts = now();
   // Si la copia de Instagram llegó antes que esto, se reemplaza por el mensaje del sistema
   await env.DB.prepare("DELETE FROM messages WHERE contact_id = ? AND direction = 'out' AND sent_by = 'app' AND text = ? AND ts > ?").bind(contact.id, message.text || '[archivo]', ts - 180e3).run();
@@ -1191,7 +1194,7 @@ async function api(req, env, ctx, url) {
     const text = String(body.text || '').trim();
     if (!text) return bad('Mensaje vacío');
     if (new TextEncoder().encode(text).length > 1000) return bad('El mensaje es muy largo (máximo 1000 letras). Divídelo en dos.');
-    if (c.last_in_at && now() - c.last_in_at > 24 * 3600e3) return bad(WINDOW_MSG, 409);
+    if (c.last_in_at && now() - c.last_in_at > 7 * 86400e3) return bad(WINDOW_MSG, 409);
     try { await sendInstagram(env, c, { text }, me.id); }
     catch (e) { return bad(/2534022|outside of allowed window|window/i.test(e.message) ? WINDOW_MSG : 'Instagram no aceptó el mensaje: ' + e.message); }
     return json({ ok: true });
@@ -1202,7 +1205,7 @@ async function api(req, env, ctx, url) {
     const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mTr[1]).first();
     if (!c) return bad('No existe', 404);
     if (isWa(c)) return bad(WA_ONLY_APP, 403);
-    if (c.last_in_at && now() - c.last_in_at > 24 * 3600e3) return bad(WINDOW_MSG, 409);
+    if (c.last_in_at && now() - c.last_in_at > 7 * 86400e3) return bad(WINDOW_MSG, 409);
     const text = (await getSetting(env, 'transfer_text', DEFAULT_TRANSFER)) + '\n\nCuando transfieras, mándame el comprobante por aquí 💕';
     try { await sendInstagram(env, c, { text }, me.id); }
     catch (e) { return bad(/2534022|outside of allowed window|window/i.test(e.message) ? WINDOW_MSG : 'Instagram no aceptó el mensaje: ' + e.message); }
@@ -1235,7 +1238,7 @@ async function api(req, env, ctx, url) {
     const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mMp[1]).first();
     if (!c) return bad('No existe', 404);
     if (isWa(c)) return bad(WA_ONLY_APP, 403);
-    if (c.last_in_at && now() - c.last_in_at > 24 * 3600e3) return bad(WINDOW_MSG, 409);
+    if (c.last_in_at && now() - c.last_in_at > 7 * 86400e3) return bad(WINDOW_MSG, 409);
     const base = Math.round(Number(String(body.amount || '').replace(/[^0-9]/g, '')) || 0);
     if (base < 100) return bad('Escribe el monto');
     const fee = !!body.card_fee; const total = fee ? Math.round(base * 1.05) : base;

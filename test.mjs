@@ -430,3 +430,16 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE text LIKE '%12.345%'").get().n === 1, 'no repite el aviso');
   delete env.MP_ACCESS_TOKEN; globalThis.fetch = prev;
 }
+// ---- agente humano: después de 24 h y hasta 7 días ----
+{
+  const prev = globalThis.fetch; const bodies = [];
+  globalThis.fetch = async (u, o = {}) => { if (String(u).includes('/messages') && o.method === 'POST') bodies.push(String(o.body)); return prev(u, o); };
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_in_at, last_msg_at) VALUES ('ha1', '17841', 'tres.dias', ?, ?)").run(Date.now() - 3 * 86400e3, Date.now() - 3 * 86400e3);
+  const r = await call('/api/contacts/ha1/send', { text: 'Hola, ¿pudiste transferir?' });
+  ok(r.s === 200 && bodies.some((b) => b.includes('HUMAN_AGENT')), '3 días: se envía como agente humano');
+  bodies.length = 0;
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_in_at, last_msg_at) VALUES ('ha2', '17841', 'hoy.si', ?, ?)").run(Date.now() - 3600e3, Date.now() - 3600e3);
+  await call('/api/contacts/ha2/send', { text: 'hola' });
+  ok(bodies.length && !bodies.some((b) => b.includes('HUMAN_AGENT')), 'dentro de 24 h: envío normal sin etiqueta');
+  globalThis.fetch = prev;
+}
