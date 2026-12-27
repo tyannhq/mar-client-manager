@@ -1420,6 +1420,11 @@ async function api(req, env, ctx, url) {
 
   // Pedidos
   if (path === '/api/orders') {
+    // Antes de mostrar: pagos confirmados que todavía no están unidos a un pedido vigente se unen ahora
+    try {
+      const loose = ((await env.DB.prepare("SELECT p.id FROM mp_payments p LEFT JOIN orders o ON o.id = p.order_id WHERE p.status IN ('aprobado', 'confirmado') AND p.ts > ? AND (p.order_id IS NULL OR o.id IS NULL OR o.status IN ('anulado', 'rechazado', 'ofrecido', 'por_revisar')) LIMIT 50").bind(now() - 60 * 86400e3).all()).results) || [];
+      for (const x of loose) await linkPayment(env, x.id);
+    } catch (e) { console.log('unir pagos', e && e.message); }
     const rows = await env.DB.prepare("SELECT o.*, c.username, c.name, a.username AS account_username, u.name AS created_by_name, r.name AS reviewed_by_name, f.id AS f_id, f.nombre AS f_nombre, f.rut AS f_rut, f.telefono AS f_telefono, f.direccion AS f_direccion, f.comuna AS f_comuna, (SELECT COALESCE(SUM(p.amount), 0) FROM mp_payments p WHERE p.order_id = o.id AND p.status IN ('aprobado', 'confirmado')) AS paid_amt, f.mail AS f_mail, f.obs AS f_obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = o.account_id LEFT JOIN users u ON u.id = o.created_by LEFT JOIN users r ON r.id = o.reviewed_by LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status IN ('no_pagado','por_revisar','pagado') ORDER BY o.updated_at DESC LIMIT 300").all();
     return json({ orders: rows.results || [] });
   }
