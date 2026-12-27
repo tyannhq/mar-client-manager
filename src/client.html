@@ -99,7 +99,7 @@ const ago = (ts) => { const m = Math.round((Date.now() - ts) / 60000); if (m < 1
 const dur = (s) => { if (s == null) return '—'; if (s < 60) return s + ' s'; const m = Math.round(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; };
 const mins = (m) => Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
 const TAGS = { pregunta: 'Pregunta de producto', compra: 'Quiere comprar', pago: 'Pagó', problema: 'Problema', mayorista: 'Mayorista' };
-const ACCT_NAMES = { fashionistbymar: 'Fashionist by Mar', fashionstorevr: 'Fashion Store BR' };
+const ACCT_NAMES = { fashionistbymar: 'Fashionist by Mar', fashionstorevr: 'Fashion Store VR' };
 const acct = (u) => ACCT_NAMES[String(u || '').toLowerCase()] || (u ? '@' + u : 'Instagram');
 const acctName = acct;
 const isWa = (c) => !!c && (c.platform === 'whatsapp' || String(c.id || '').startsWith('wa:'));
@@ -235,7 +235,7 @@ async function viewInbox() {
   const wa = state.canal === 'whatsapp';
   $('#main').innerHTML = `<div class="inbox"><div class="card list"><div class="canal"><button data-canal="instagram" class="ig ${wa ? '' : 'on'}">Instagram</button><button data-canal="whatsapp" class="wsp ${wa ? 'on' : ''}">WhatsApp</button></div>
     <div style="padding:12px 12px 0"><input id="q" placeholder="${wa ? 'Buscar nombre' : 'Buscar usuario o nombre'}" value="${esc(state.q)}"></div>
-    ${state.canal === 'instagram' ? `<div class="filters"><button data-a="" class="${!state.acc ? 'on' : ''}">Las dos cuentas</button><button data-a="fashionstorevr" class="${state.acc === 'fashionstorevr' ? 'on' : ''}">Fashion Store BR</button><button data-a="fashionistbymar" class="${state.acc === 'fashionistbymar' ? 'on' : ''}">Fashionist by Mar</button></div>` : ''}
+    ${state.canal === 'instagram' ? `<div class="filters"><button data-a="" class="${!state.acc ? 'on' : ''}">Las dos cuentas</button><button data-a="fashionstorevr" class="${state.acc === 'fashionstorevr' ? 'on' : ''}">Fashion Store VR</button><button data-a="fashionistbymar" class="${state.acc === 'fashionistbymar' ? 'on' : ''}">Fashionist by Mar</button></div>` : ''}
     <div class="filters">${F.map(([k, l]) => `<button data-f="${k}" class="${state.filter === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="small mute" style="padding:8px 13px;border-bottom:1px solid var(--line)">${wa ? 'Solo lectura. A las clientas de WhatsApp se les responde desde la app de WhatsApp (sin costo), con el botón verde.' : 'Aquí se responden los mensajes de Instagram. WhatsApp está en la otra pestaña (solo lectura).'}</div>
     <div class="items" id="items"></div></div>

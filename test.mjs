@@ -278,5 +278,5 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const a = (await call('/api/contacts?acc=fashionistbymar')).d.contacts;
   ok(a.length > 0 && a.every((c) => c.account_username === 'fashionistbymar'), 'filtro: solo chats de Fashionist by Mar');
   const b = (await call('/api/contacts?acc=fashionstorevr')).d.contacts;
-  ok(b.length > 0 && b.every((c) => c.account_username === 'fashionstorevr'), 'filtro: solo chats de Fashion Store BR');
+  ok(b.length > 0 && b.every((c) => c.account_username === 'fashionstorevr'), 'filtro: solo chats de Fashion Store VR');
 }
