@@ -27,19 +27,23 @@ const PROBLEM_TYPES = {
 };
 
 // Palabras que indican un problema (respaldo si la IA no está disponible)
+// Solo cosas que le pasaron a un pedido ya hecho (afinado con Mar el 27/12/2026: antes marcaba como problema
+// preguntas normales como «¿tienen otro color?», «hola, tanto tiempo» o «¿cuánto se demora el envío?»).
 const PROBLEM_RULES = [
-  ['robo', /(robad|asalt|me robaron|hurt)/i],
-  ['envio_caro', /(env[ií]o .*caro|muy caro el env|caro el despacho|cobraron mucho.*env|precio del env)/i],
-  ['incompleto', /(falt[aó]|incomplet|no ven[ií]a|no lleg[oó] (el|la|uno|una)|me lleg[oó] solo)/i],
-  ['equivocado', /(equivocad|no es (el|la) que|otro (color|modelo|producto)|fall[ao]|roto|rota|da[ñn]ad|defect|mancha)/i],
-  ['retrasado', /(no (me )?ha llegado|no llega|no me lleg[oó]|no se mueve|sin movimiento|retras|atrasad|perdid|d[oó]nde est[aá] mi|seguimiento|anulad|starken)/i],
-  ['demora', /(nadie (me )?responde|no me responden|me dejaron en visto|hace d[ií]as|cu[aá]nto se demora|tanto tiempo)/i],
-  ['otro', /(problema|reclamo|necesito que me ayudes|ayuda con mi pedido|molesta|devoluci[oó]n|reembolso|devuelvan)/i],
+  ['robo', /(me robaron|robaron (el|mi|la|los)|paquete robad|pedido robad|me asaltaron)/i],
+  ['retrasado', /(no (me )?ha llegado|no (me )?han llegado|(a[uú]n|todav[ií]a) no (me )?lleg|no me lleg[oó] (el|la|mi|los|las|nada)|sigue sin llegar|nunca (me )?lleg[oó]|no se mueve|sin movimiento|(est[aá]|viene) (muy )?(atrasad|retrasad)|se (perdi[oó]|extravi[oó])|(pedido|paquete) perdido)/i],
+  ['incompleto', /(me falt([oó]|aba) (una|un|el|la|algo)|me falta (una|un) (prenda|producto|cosa|parte)|falt([oó]|aba) (una|un) (prenda|producto|cosa) en (mi|el) (pedido|paquete)|lleg[oó] incomplet|vino incomplet|ven[ií]a incomplet|no ven[ií]a (el|la|una|un))/i],
+  ['equivocado', /(talla equivocada|color equivocado|modelo equivocado|(me )?(lleg[oó]|mandaron|enviaron|vino) (otra|otro) (talla|color|modelo|prenda|producto|cosa)|(lleg[oó]|vino|mandaron|enviaron) (la|el) (talla|color|modelo|producto) (equivocad|incorrect|malo|mala)|no es (lo|el|la) que (ped[ií]|compr[eé])|no corresponde a (lo que ped|mi pedido)|(lleg[oó]|vino|ven[ií]a|est[aá])[^.!?\n]{0,40}\b(rot[oa]s?|da[ñn]ad[oa]s?|manchad[oa]s?|descosid[oa]s?|fallad[oa]s?|defectuos[oa]s?|rasgad[oa]s?)\b)/i],
+  ['otro', /(no me gust[oó]|no me qued[oó]|me qued[oó] (muy )?(chic|grand|apretad|suelt|corto|larg)|quiero (hacer )?(un |el )?(cambio|devolver|devoluci[oó]n)|cambiar (la|el|mi) (talla|prenda|producto|pedido)|devoluci[oó]n|reembolso|devu[eé]lvan|tengo un (problema|inconveniente) con (mi|el|la)|problema con (mi|el|la) (pedido|paquete|compra|env[ií]o|producto|prenda)|quiero (poner|hacer) un reclamo)/i],
+  ['envio_caro', /(cobraron (de m[aá]s|mucho|demasiado)|cobro (de m[aá]s|excesivo))/i],
+  ['demora', /(nadie (me )?responde|no me (han )?respond(en|ido)|me dejaron en visto)/i],
 ];
 
 // Etiquetas automáticas por palabras (Instagram y WhatsApp)
 const BUY_RE = /(lo quiero|la quiero|me lo guardas|me la guardas|quiero comprar|c[oó]mo compro|lo compro|la compro|reserv)/i;
 const ASK_RE = /(precio|cu[aá]nto (vale|cuesta|sale)|tienen|talla|color|disponible|stock|queda)/i;
+// Regla de Instagram: desde un sistema externo solo se puede responder dentro de las 24 horas desde el último mensaje de la clienta
+const WINDOW_MSG = 'Pasaron más de 24 horas desde el último mensaje de esta clienta. Instagram no deja responder desde el sistema después de 24 horas: respóndele desde la app de Instagram (cuando ella vuelva a escribir, se puede responder de nuevo desde aquí).';
 const WA_ONLY_APP = 'A las clientas de WhatsApp se les responde desde la app de WhatsApp, no desde el sistema.';
 
 // Palabra de verificación del webhook: sale de la clave secreta de la app (nadie la escribe a mano en Cloudflare)
@@ -218,7 +222,8 @@ async function classifyWithAI(env, text) {
   try {
     const prompt = 'Eres el asistente de una tienda de ropa en Chile. Lee el mensaje de una clienta y responde SOLO un JSON de una línea con dos campos: '
       + '"tipo" (uno de: retrasado, incompleto, robo, envio_caro, demora, equivocado, otro, ninguno) y "resumen" (máximo 25 palabras, en español simple, qué le pasa y qué pide). '
-      + 'Usa "ninguno" si no es un reclamo ni un problema. Mensaje: """' + text.slice(0, 800) + '"""';
+      + 'Es un problema SOLO si algo salió mal con un pedido que ya hizo: no le ha llegado, le llegó otra talla u otro color, no es lo que pidió, le llegó roto o incompleto, no le gustó o quiere cambiarlo o devolverlo, le robaron el paquete, le cobraron de más o nadie le responde. '
+      + 'Preguntas antes de comprar (precio, tallas, colores, stock, cuánto demora el envío, cómo pagar), saludos y conversación normal son "ninguno". Si dudas, responde "ninguno". Mensaje: """' + text.slice(0, 800) + '"""';
     const out = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', { messages: [{ role: 'user', content: prompt }], max_tokens: 120 });
     const raw = (out && (out.response || out.result || '')) + '';
     const m = raw.match(/\{[\s\S]*\}/);
@@ -641,7 +646,8 @@ async function importConversation(env, acc, cv, since, budget, token) {
   await env.DB.batch(inserts);
 
   // clasificar sin responder nada automático (son mensajes antiguos)
-  const incoming = list.filter((m) => m.from && String(m.from.id) === cid).map((m) => m.message || '').join('\n');
+  // Para detectar problemas solo se miran los mensajes de la clienta de los últimos 5 días (no todo el mes)
+  const incoming = list.filter((m) => m.from && String(m.from.id) === cid && Date.parse(m.created_time) >= now() - 5 * 86400e3).map((m) => m.message || '').join('\n');
   const contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(cid).first();
   if (incoming && !contact.tag) {
     const type = detectByRules(incoming);
@@ -952,7 +958,9 @@ async function api(req, env, ctx, url) {
     const text = String(body.text || '').trim();
     if (!text) return bad('Mensaje vacío');
     if (new TextEncoder().encode(text).length > 1000) return bad('El mensaje es muy largo (máximo 1000 letras). Divídelo en dos.');
-    try { await sendInstagram(env, c, { text }, me.id); } catch (e) { return bad('Instagram no aceptó el mensaje: ' + e.message); }
+    if (c.last_in_at && now() - c.last_in_at > 24 * 3600e3) return bad(WINDOW_MSG, 409);
+    try { await sendInstagram(env, c, { text }, me.id); }
+    catch (e) { return bad(/2534022|outside of allowed window|window/i.test(e.message) ? WINDOW_MSG : 'Instagram no aceptó el mensaje: ' + e.message); }
     return json({ ok: true });
   }
   const mTag = path.match(/^\/api\/contacts\/([^/]+)\/tag$/);
@@ -1038,7 +1046,7 @@ async function api(req, env, ctx, url) {
 
   // Problemas
   if (path === '/api/cases') {
-    const status = url.searchParams.get('status') === 'resuelto' ? 'resuelto' : 'abierto';
+    const st = url.searchParams.get('status'); const status = st === 'resuelto' || st === 'error' ? st : 'abierto';
     const rows = await env.DB.prepare('SELECT k.*, c.username, c.name, a.username AS account_username FROM cases k JOIN contacts c ON c.id = k.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE k.status = ? ORDER BY k.created_at DESC LIMIT 200').bind(status).all();
     return json({ cases: rows.results || [], types: PROBLEM_TYPES });
   }
@@ -1049,7 +1057,24 @@ async function api(req, env, ctx, url) {
     const ev = await env.DB.prepare('SELECT e.*, u.name AS user_name FROM case_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.case_id = ? ORDER BY e.ts').bind(k.id).all();
     return json({ case: k, events: ev.results || [], types: PROBLEM_TYPES });
   }
-  const mCaseAct = path.match(/^\/api\/cases\/([^/]+)\/(event|resolve|type)$/);
+  if (path === '/api/cases/recheck' && method === 'POST') {
+    // Revisa otra vez los casos abiertos con las reglas nuevas: los que ya no parecen problema pasan a «por error»
+    if (!isAdmin) return bad('Solo la administradora', 403);
+    const open = (await env.DB.prepare("SELECT k.id, k.contact_id, k.summary, (SELECT e.detail FROM case_events e WHERE e.case_id = k.id ORDER BY e.ts LIMIT 1) AS first FROM cases k WHERE k.status = 'abierto'").all()).results || [];
+    let moved = 0;
+    for (const k of open) {
+      const txt = String(k.first || k.summary || '').replace(/^"|"$/g, '');
+      if (detectByRules(txt)) continue;
+      await env.DB.batch([
+        env.DB.prepare("UPDATE cases SET status = 'error', closed_at = ? WHERE id = ?").bind(now(), k.id),
+        env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail, user_id) VALUES (?, ?, ?, ?, ?, ?)').bind(uid(), k.id, now(), 'Catalogado por error', 'Revisado otra vez con las reglas nuevas: no parece un problema', me.id),
+        env.DB.prepare("UPDATE contacts SET tag = NULL WHERE id = ? AND tag = 'problema'").bind(k.contact_id),
+      ]);
+      moved++;
+    }
+    return json({ ok: true, checked: open.length, moved });
+  }
+  const mCaseAct = path.match(/^\/api\/cases\/([^/]+)\/(event|resolve|type|error)$/);
   if (mCaseAct && method === 'POST') {
     const id = mCaseAct[1];
     if (mCaseAct[2] === 'event') {
@@ -1059,6 +1084,13 @@ async function api(req, env, ctx, url) {
       await env.DB.batch([
         env.DB.prepare("UPDATE cases SET status = 'resuelto', closed_at = ? WHERE id = ?").bind(now(), id),
         env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail, user_id) VALUES (?, ?, ?, ?, ?, ?)').bind(uid(), id, now(), 'Resuelto', String(body.detail || ''), me.id),
+      ]);
+      const k = await env.DB.prepare('SELECT contact_id FROM cases WHERE id = ?').bind(id).first();
+      if (k) await env.DB.prepare("UPDATE contacts SET tag = NULL WHERE id = ? AND tag = 'problema'").bind(k.contact_id).run();
+    } else if (mCaseAct[2] === 'error') {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE cases SET status = 'error', closed_at = ? WHERE id = ?").bind(now(), id),
+        env.DB.prepare('INSERT INTO case_events (id, case_id, ts, title, detail, user_id) VALUES (?, ?, ?, ?, ?, ?)').bind(uid(), id, now(), 'Catalogado por error', 'No era un problema', me.id),
       ]);
       const k = await env.DB.prepare('SELECT contact_id FROM cases WHERE id = ?').bind(id).first();
       if (k) await env.DB.prepare("UPDATE contacts SET tag = NULL WHERE id = ? AND tag = 'problema'").bind(k.contact_id).run();

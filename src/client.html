@@ -46,6 +46,7 @@ h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:0 0 10px}
 .canal{display:flex;gap:6px;padding:12px 12px 0}.canal button{flex:1;background:#f5f0f2;color:var(--ink);font-weight:600}.canal button.on.ig{background:var(--rose);color:#fff}.canal button.on.wsp{background:var(--green);color:#fff}
 .wsp-reply{border-top:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
 a.btn-wsp{display:inline-block;background:#25a244;color:#fff;font-weight:700;border-radius:10px;padding:10px 16px;text-decoration:none}
+a.btn-ig{display:inline-block;background:var(--pink,#c2557a);color:#fff;font-weight:700;border-radius:10px;padding:10px 16px;text-decoration:none}
 .side{overflow:auto}.side .blk{margin-bottom:14px}
 .cols{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
 .col h2{display:flex;justify-content:space-between}.ord{border:1px solid var(--line);border-radius:12px;padding:11px;margin-bottom:9px;background:#fff}
@@ -275,15 +276,17 @@ async function openChat(id, force) {
     <div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div>
     <div class="actions"><button class="sec" id="b-offer">Ofrecer pedido</button><button class="sec" id="b-order">Registrar compra</button><button class="sec" id="b-pick">Cliente retira</button>
     <select id="b-tag" style="width:auto"><option value="">Etiqueta…</option>${Object.entries(TAGS).map(([k, l]) => `<option value="${k}" ${c.tag === k ? 'selected' : ''}>${l}</option>`).join('')}<option value="">Quitar etiqueta</option></select></div>
-    <div class="compose"><textarea id="txt" placeholder="Escribe tu respuesta… (Enter envía, Shift+Enter nueva línea)"></textarea><button id="send">Enviar</button></div>`;
-  $('#txt').value = draft;
+    ${c.last_in_at && Date.now() - c.last_in_at > 24 * 3600e3
+      ? `<div class="wsp-reply"><a class="btn-ig" href="https://ig.me/m/${esc(c.username || '')}" target="_blank" rel="noopener">Responder en Instagram</a><span class="small mute">Pasaron más de 24 horas desde su último mensaje (${esc(ago(c.last_in_at))}). Instagram no deja responder desde el sistema después de 24 horas: respóndele en la app de Instagram, entrando como ${esc(acct(c.account_username))}. Cuando vuelva a escribir, se puede responder aquí otra vez.</span></div>`
+      : '<div class="compose"><textarea id="txt" placeholder="Escribe tu respuesta… (Enter envía, Shift+Enter nueva línea)"></textarea><button id="send">Enviar</button></div>'}`;
+  if ($('#txt')) $('#txt').value = draft;
   const ms = $('#msgs'); ms.scrollTop = ms.scrollHeight;
   const send = async () => {
     const t = $('#txt').value.trim(); if (!t) return; $('#send').disabled = true;
     try { await api('/api/contacts/' + encodeURIComponent(id) + '/send', { text: t }); $('#txt').value = ''; await openChat(id, true); loadList(); } catch (e) { toast(e.message); }
     if ($('#send')) $('#send').disabled = false;
   };
-  $('#send').onclick = send; $('#txt').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+  if ($('#send')) $('#send').onclick = send; if ($('#txt')) $('#txt').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
   $('#b-tag').onchange = async (e) => { await api('/api/contacts/' + encodeURIComponent(id) + '/tag', { tag: e.target.value }); toast('Etiqueta guardada'); loadList(); openChat(id, true); };
   $('#b-offer').onclick = () => orderModal(id, 'offer');
   $('#b-order').onclick = () => orderModal(id, 'order');
@@ -529,11 +532,16 @@ function prompt2() { const v = window.prompt('¿Dónde viste el pago? (ej: Merca
 async function viewCases(status) {
   status = status || 'abierto';
   const d = await api('/api/cases?status=' + status);
-  $('#main').innerHTML = `<h1>Problemas</h1><div class="case"><div class="card" style="padding:0"><div class="filters"><button data-s="abierto" class="${status === 'abierto' ? 'on' : ''}">Abiertos</button><button data-s="resuelto" class="${status === 'resuelto' ? 'on' : ''}">Resueltos</button></div>
+  $('#main').innerHTML = `<h1>Problemas</h1><div class="case"><div class="card" style="padding:0"><div class="filters"><button data-s="abierto" class="${status === 'abierto' ? 'on' : ''}">Abiertos</button><button data-s="resuelto" class="${status === 'resuelto' ? 'on' : ''}">Resueltos</button><button data-s="error" class="${status === 'error' ? 'on' : ''}">Por error</button></div>
+    ${status === 'abierto' && state.me && state.me.role === 'admin' && d.cases.length ? '<div style="padding:8px 12px"><button class="sec" id="rchk" style="width:100%">Revisar otra vez con las reglas nuevas</button></div>' : ''}
     ${d.cases.map((k) => `<div class="item ${k.id === state.caseId ? 'on' : ''}" data-id="${k.id}"><div class="row"><b class="grow">${esc(k.username ? '@' + k.username : (k.name || 'Clienta'))}</b><span class="small mute">${ago(k.created_at)}</span></div>
     <div class="row" style="gap:5px;margin:3px 0"><span class="chip problema">${esc(d.types[k.type] || k.type)}</span>${String(k.contact_id).startsWith('wa:') ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">${esc(acct(k.account_username))}</span>`}</div><div class="t">${esc(k.summary || '')}</div></div>`).join('') || '<div class="empty">Sin casos 🎉</div>'}</div>
     <div class="card" id="cdet"><div class="empty">Elige un caso</div></div></div>`;
-  document.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => viewCases(b.dataset.s));
+  document.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => { state.caseId = null; viewCases(b.dataset.s); });
+  if ($('#rchk')) $('#rchk').onclick = async () => {
+    if (!window.confirm('Se revisan otra vez los casos abiertos. Los que no parezcan un problema pasan a «Por error» (los puedes ver en esa pestaña). ¿Seguir?')) return;
+    try { const r = await api('/api/cases/recheck', {}); toast(r.moved ? r.moved + ' de ' + r.checked + ' casos pasaron a «Por error»' : 'Los ' + r.checked + ' casos abiertos siguen pareciendo problemas'); state.caseId = null; viewCases('abierto'); } catch (e) { toast(e.message); }
+  };
   document.querySelectorAll('.item[data-id]').forEach((i) => i.onclick = () => { state.caseId = i.dataset.id; openCase(i.dataset.id); document.querySelectorAll('.item').forEach((x) => x.classList.toggle('on', x === i)); });
   if (state.caseId) openCase(state.caseId);
 }
@@ -545,10 +553,11 @@ async function openCase(id) {
     <label>Resumen</label><div>${esc(k.summary || '')}</div>
     <h2 style="margin-top:18px">Línea de tiempo</h2>${d.events.map((e) => `<div class="ev"><b>${esc(e.title)}</b><span class="small mute">${dt(e.ts)}${e.user_name ? ' · ' + esc(e.user_name) : ''}</span><div class="small">${esc(e.detail || '')}</div></div>`).join('')}
     ${k.status === 'abierto' ? `<label>Agregar avance</label><input id="et" placeholder="Ej: Se llamó a Starken, dicen que llega el lunes"><p></p>
-    <div class="row"><button class="sec" id="add">Agregar avance</button><button class="sec" id="chat">Ir al chat</button><button class="sec" id="dev">Pedir devolución</button><span class="grow"></span><button class="green" id="res">Marcar resuelto</button></div>` : '<p class="mute">Caso resuelto</p>'}`;
+    <div class="row"><button class="sec" id="add">Agregar avance</button><button class="sec" id="chat">Ir al chat</button><button class="sec" id="dev">Pedir devolución</button><span class="grow"></span><button class="sec" id="err">No era problema</button><button class="green" id="res">Marcar resuelto</button></div>` : `<p class="mute">${k.status === 'error' ? 'Catalogado por error: no era un problema' : 'Caso resuelto'}</p>`}`;
   $('#ty').onchange = async (e) => { await api('/api/cases/' + id + '/type', { type: e.target.value }); toast('Tipo cambiado'); };
   if ($('#add')) $('#add').onclick = async () => { const t = $('#et').value.trim(); if (!t) return; await api('/api/cases/' + id + '/event', { title: t }); openCase(id); };
-  if ($('#res')) $('#res').onclick = async () => { const t = window.prompt('¿Cómo se resolvió?', ''); if (t === null) return; await api('/api/cases/' + id + '/resolve', { detail: t }); state.caseId = null; viewCases(); };
+  if ($('#res')) $('#res').onclick = async () => { const t = window.prompt('¿Cuál fue la solución?', ''); if (t === null) return; await api('/api/cases/' + id + '/resolve', { detail: t }); state.caseId = null; viewCases(); };
+  if ($('#err')) $('#err').onclick = async () => { await api('/api/cases/' + id + '/error', {}); toast('Marcado como «no era problema»'); state.caseId = null; viewCases(); };
   if ($('#dev')) $('#dev').onclick = () => refundModal({ name: k.username ? '@' + k.username : (k.name || ''), contact_id: k.contact_id, case_id: k.id });
   if ($('#chat')) $('#chat').onclick = () => { state.contactId = k.contact_id; state.canal = String(k.contact_id).startsWith('wa:') ? 'whatsapp' : 'instagram'; state.view = 'bandeja'; location.hash = 'bandeja'; render(); };
 }

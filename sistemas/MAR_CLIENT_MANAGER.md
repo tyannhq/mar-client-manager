@@ -88,3 +88,6 @@ Bandeja de mensajes y ventas de Fashion Store by Mar.
 - Botón «Ver cómo empiezan las conversaciones»: muestra por día el primer mensaje de cada clienta y su tipo, con un botón para copiar los mensajes sin nombres.
 - Se cargaron las respuestas que eligió Mar para los 6 casos y quedaron activadas (se cargan una sola vez; después se cambian en Ajustes).
 - Se separó «Cómo pagar» (transferencia o tarjeta con 5% de comisión) de «Cómo comprar».
+- Detección de problemas más estricta: solo cosas de un pedido ya hecho (no llegó, talla o color equivocado, no es lo que pidió, roto o incompleto, no le gustó o quiere cambio o devolución, robo, cobro de más, nadie responde). La IA confirma con esas mismas reglas. Al traer chats antiguos solo se miran los mensajes de los últimos 5 días.
+- Problemas: nueva pestaña «Por error», botón «No era problema» en cada caso y botón «Revisar otra vez con las reglas nuevas» para limpiar los casos abiertos que no eran problemas. «Marcar resuelto» pregunta cuál fue la solución.
+- Ventana de 24 horas de Instagram: si la clienta escribió hace más de 24 horas, el chat muestra «Responder en Instagram» (abre la conversación en la app) en vez del cuadro para escribir. Es una regla de Meta para sistemas externos.

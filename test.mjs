@@ -208,3 +208,32 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const s2 = (await call('/api/settings')).d;
   ok(s2.replies.find((r) => r.key === 'pagar').text.includes('5%') && s2.replies.find((r) => r.key === 'nueva').text === 'cambiado', 'la versión 2 agrega «cómo pagar» sin tocar lo demás');
 }
+// ---- detección de problemas más estricta + «no era problema» ----
+{
+  const prev = globalThis.fetch; globalThis.fetch = async () => new Response(JSON.stringify({ message_id: 'p' }), { status: 200 });
+  const sign = (b) => 'sha256=' + crypto.createHmac('sha256', 'secreto').update(b).digest('hex');
+  const dm = (from, mid, text) => { const b = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id: from }, recipient: { id: '17841' }, timestamp: Date.now(), message: { mid, text } }] }] }); return call('/webhook', b, { 'x-hub-signature-256': sign(b) }); };
+  const n0 = (await call('/api/cases')).d.cases.length;
+  const normales = ['¿Tienen otro color?', 'Hola, tanto tiempo 💕', '¿Cuánto se demora el envío a Viña?', '¿Hacen envíos por Starken?', 'Me falta elegir la talla', 'Hola, necesito ayuda para elegir un vestido', '¿Cómo veo el seguimiento cuando lo manden?'];
+  let i = 0; for (const t of normales) await dm('91' + (i++), 'np' + i, t);
+  ok((await call('/api/cases')).d.cases.length === n0, 'preguntas normales ya no se marcan como problema');
+  const reales = ['Hola, mi pedido no me ha llegado', 'Me llegó una talla equivocada', 'Me llegó otro color', 'Esto no es lo que pedí', 'No me gustó, quiero cambiarlo', 'Me llegó el chaleco roto'];
+  for (const t of reales) await dm('92' + (i++), 'rp' + i, t);
+  ok((await call('/api/cases')).d.cases.length === n0 + reales.length, 'los problemas reales sí abren caso');
+  const k = (await call('/api/cases')).d.cases[0];
+  await call('/api/cases/' + k.id + '/error', {});
+  const e = (await call('/api/cases?status=error')).d.cases;
+  ok(e.some((x) => x.id === k.id) && !(await call('/api/cases')).d.cases.some((x) => x.id === k.id), '«No era problema» lo saca de abiertos y lo deja en «Por error»');
+  // un caso viejo que ya no calza con las reglas nuevas
+  db.prepare("INSERT INTO cases (id, contact_id, account_id, type, summary, status, created_at) VALUES ('viejo1', '910', '17841', 'otro', '¿tienen otro color?', 'abierto', ?)").run(Date.now());
+  db.prepare("INSERT INTO case_events (id, case_id, ts, title, detail) VALUES ('ev-v1', 'viejo1', ?, 'Problema detectado', '\"¿tienen otro color?\"')").run(Date.now());
+  const rc = (await call('/api/cases/recheck', {})).d;
+  ok(rc.moved === 1 && (await call('/api/cases?status=error')).d.cases.some((x) => x.id === 'viejo1'), 'revisar otra vez mueve los casos viejos que no eran problema: ' + JSON.stringify(rc));
+  globalThis.fetch = prev;
+}
+// ---- ventana de 24 horas de Instagram ----
+{
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_in_at, last_msg_at) VALUES ('vieja1', '17841', 'may.prueba', ?, ?)").run(Date.now() - 14 * 86400e3, Date.now() - 14 * 86400e3);
+  const r = await call('/api/contacts/vieja1/send', { text: 'hola' });
+  ok(r.s === 409 && /24 horas/.test(r.d.error || JSON.stringify(r.d)), 'más de 24 horas: explica que hay que responder desde la app de Instagram');
+}
