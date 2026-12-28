@@ -585,3 +585,15 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(a.ok && a.att.type === 'image' && a.att.url === 'https://cdn.x/foto.jpg' && b.ok && b.att.type === 'audio' && !c.ok, 'se trae la foto y el audio de un mensaje desde Instagram');
   ok(JSON.parse(db.prepare("SELECT attachment FROM messages WHERE id = 'md1'").get().attachment).url === 'https://cdn.x/foto.jpg', 'y queda guardado para la próxima vez');
 }
+// ---- mensaje enviado no se ve duplicado aunque Instagram devuelva la copia con otro texto o identificador ----
+{
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at, last_in_at) VALUES ('dp1', '17841', 'dup.envio', ?, ?)").run(Date.now(), Date.now());
+  const t = Date.now();
+  db.prepare("INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES ('dpa', 'dp1', '17841', 'out', 'Hola linda,  te lo guardo 💕\n', ?, 'u-mar', 'MID-A')").run(t);
+  const body = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id: '17841' }, recipient: { id: 'dp1' }, timestamp: t + 2000, message: { mid: 'MID-B-distinto', is_echo: true, text: 'Hola linda, te lo guardo 💕' } }] }] });
+  const sig = 'sha256=' + crypto.createHmac('sha256', 'secreto').update(body).digest('hex');
+  await W.fetch(new Request('https://x/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': sig } }), env, ctx); await Promise.all(ctx.w);
+  ok(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE contact_id = 'dp1'").get().n === 1, 'la copia de Instagram con otros espacios e identificador no se guarda de nuevo');
+  db.prepare("INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES ('dpc', 'dp1', '17841', 'out', 'Hola linda, te lo guardo 💕', ?, 'app', 'MID-C')").run(t + 3000);
+  ok((await call('/api/contacts/dp1?visto=0')).d.messages.length === 1, 'si ya había una copia guardada, el chat la muestra una sola vez');
+}

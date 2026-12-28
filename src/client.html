@@ -694,6 +694,23 @@ function datosDesdeMensajes(msgs) {
 }
 
 
+// Micrófono: dicta con la voz y lo escribe en el cuadro de texto
+let micRec = null;
+function micButton(btn, ta, onDone) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  btn.onclick = () => {
+    if (!SR) { toast('Este navegador no deja dictar aquí. En el iPhone usa el micrófono 🎤 del teclado.'); ta.focus(); return; }
+    if (micRec) { micRec.stop(); return; }
+    const r = new SR(); micRec = r; r.lang = 'es-CL'; r.interimResults = true; r.continuous = true;
+    const base = ta.value ? ta.value.replace(/\s*$/, ' ') : ''; let fin = '';
+    btn.textContent = '⏹'; btn.style.background = 'var(--red)'; btn.title = 'Toca para terminar'; ta.placeholder = '🎤 Te escucho… habla y toca ⏹ para terminar';
+    r.onresult = (e) => { let inter = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) fin += t + ' '; else inter += t; } ta.value = base + fin + inter; };
+    r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Falta permitir el micrófono: toca el candado 🔒 de la barra de dirección y permite «Micrófono».'); else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('No pude escuchar. Inténtalo de nuevo.'); };
+    r.onend = () => { micRec = null; if (document.body.contains(btn)) { btn.textContent = '🎤'; btn.style.background = ''; btn.title = 'Hablar'; ta.placeholder = ta.dataset.ph || ''; ta.value = ta.value.trim(); ta.focus(); } if (onDone) onDone(); };
+    try { r.start(); } catch (e) { micRec = null; }
+  };
+}
+
 // ---------- ASISTENTE ----------
 // Chat con el asistente de APIMar: explica cómo usar el sistema, anota mejoras y recuerda lo que le enseñan.
 async function viewAssistant() {
@@ -705,7 +722,7 @@ async function viewAssistant() {
     $('#main').innerHTML = `<h1>🤖 Asistente</h1><div class="cols" style="grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)">
       <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 130px);padding:0">
         <div class="msgs" id="am">${msgs}${pending ? `<div class="m out">${esc(pending)}<div class="meta">enviando…</div></div><div class="m in mute">Pensando…</div>` : ''}</div>
-        <div class="compose"><textarea id="at" placeholder="Escribe aquí: una pregunta, una mejora o algo que quieres que recuerde"></textarea><button id="as">Enviar</button></div>
+        <div class="compose"><textarea id="at" data-ph="Escribe o toca 🎤 para hablar: una pregunta, una mejora o algo que quieres que recuerde" placeholder="Escribe o toca 🎤 para hablar: una pregunta, una mejora o algo que quieres que recuerde"></textarea><button id="amic" class="sec" title="Hablar" style="font-size:20px;padding:8px 12px">🎤</button><button id="as">Enviar</button></div>
       </div>
       <div style="display:flex;flex-direction:column;gap:14px;overflow:auto;max-height:calc(100vh - 130px)">
         <div class="card"><h2>📌 Mejoras pedidas<span class="chip">${d.improvements.filter((i) => i.status === 'pendiente').length} pendientes</span></h2>
@@ -720,7 +737,8 @@ async function viewAssistant() {
     const am = $('#am'); am.scrollTop = am.scrollHeight;
     const send = async () => { const t = $('#at').value.trim(); if (!t) return; paint(t);
       try { const r = await api('/api/assistant', { text: t }); d = r.state; paint(); } catch (e) { toast(e.message); paint(); $('#at').value = t; } };
-    $('#as').onclick = send; $('#at').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+    micButton($('#amic'), $('#at'));
+    const send0 = send; $('#as').onclick = () => { if (micRec) micRec.stop(); send0(); }; $('#at').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
     if (!pending) $('#at').focus();
     document.querySelectorAll('[data-mk]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); const r = await api('/api/assistant/mark/' + a.dataset.mk, {}); d = r.state; paint(); toast('Guardado como mejora'); });
     document.querySelectorAll('[data-is]').forEach((b) => b.onclick = async () => { const r = await api('/api/improvements/' + b.dataset.id, { status: b.dataset.is }); d = r.state; paint(); });

@@ -224,6 +224,9 @@ async function igSend(acc, payload) {
   return igFetch('/' + acc.id + '/messages', acc.token, { method: 'POST', body });
 }
 
+// Para saber si dos mensajes son el mismo (el enviado desde APIMar y la copia que devuelve Instagram):
+// Instagram a veces cambia espacios, saltos de línea o emojis, y los archivos llegan como «[foto]» en vez de «[archivo]»
+const sameMsg = (a, b) => { const n = (x) => { const t = String(x || '').replace(/[\uFE0E\uFE0F\u200B-\u200D]/g, '').replace(/\s+/g, ' ').trim(); return /^\[[^\]]*\]$/.test(t) ? '[adjunto]' : t; }; return n(a) === n(b); };
 async function sendInstagram(env, contact, message, sentBy) {
   if (isWa(contact)) throw new Error(WA_ONLY_APP); // nunca se responde WhatsApp desde el sistema
   const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(contact.account_id).first();
@@ -234,7 +237,8 @@ async function sendInstagram(env, contact, message, sentBy) {
   const data = await igSend(acc, late ? { recipient: { id: contact.id }, message, messaging_type: 'MESSAGE_TAG', tag: 'HUMAN_AGENT' } : { recipient: { id: contact.id }, message });
   const ts = now();
   // Si la copia de Instagram llegó antes que esto, se reemplaza por el mensaje del sistema
-  await env.DB.prepare("DELETE FROM messages WHERE contact_id = ? AND direction = 'out' AND sent_by = 'app' AND text = ? AND ts > ?").bind(contact.id, message.text || '[archivo]', ts - 180e3).run();
+  const copias = (await env.DB.prepare("SELECT id, text FROM messages WHERE contact_id = ? AND direction = 'out' AND sent_by = 'app' AND ts > ?").bind(contact.id, ts - 300e3).all()).results || [];
+  for (const cp of copias) if (sameMsg(cp.text, message.text || '[archivo]')) await env.DB.prepare('DELETE FROM messages WHERE id = ?').bind(cp.id).run();
   if (data.message_id) await env.DB.prepare("DELETE FROM messages WHERE mid = ? AND sent_by = 'app'").bind(data.message_id).run();
   let responseSecs = null;
   if (sentBy && sentBy !== 'auto' && contact.waiting_since) responseSecs = Math.round((ts - contact.waiting_since) / 1000);
@@ -459,8 +463,9 @@ async function processEvent(env, accountId, ev) {
 
   if (isEcho) {
     // Si el mismo texto ya se mandó desde el sistema hace poco, es su copia: no se guarda dos veces
-    const same = await env.DB.prepare("SELECT id FROM messages WHERE contact_id = ? AND direction = 'out' AND text = ? AND sent_by <> 'app' AND ts > ? AND ts < ? LIMIT 1").bind(contactId, shown, ts - 180e3, ts + 180e3).first();
-    if (same) { if (msg.mid) await env.DB.prepare('UPDATE messages SET mid = ? WHERE id = ?').bind(msg.mid, same.id).run(); return; }
+    const cands = (await env.DB.prepare("SELECT id, text, mid FROM messages WHERE contact_id = ? AND direction = 'out' AND sent_by <> 'app' AND ts > ? AND ts < ? ORDER BY ts DESC").bind(contactId, ts - 300e3, ts + 300e3).all()).results || [];
+    const same = cands.find((x) => sameMsg(x.text, shown) && (!x.mid || !msg.mid || x.mid === msg.mid)) || cands.find((x) => sameMsg(x.text, shown));
+    if (same) { if (msg.mid && !same.mid) { try { await env.DB.prepare('UPDATE messages SET mid = ? WHERE id = ?').bind(msg.mid, same.id).run(); } catch (e) { /* ya lo tiene otro */ } } return; }
     // Respuesta hecha fuera del sistema (desde la app de Instagram)
     let responseSecs = contact.waiting_since ? Math.round((ts - contact.waiting_since) / 1000) : null;
     await env.DB.batch([
@@ -1429,7 +1434,11 @@ async function api(req, env, ctx, url) {
     const cs = await env.DB.prepare("SELECT * FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(c.id).first();
     const ficha = c.username ? await env.DB.prepare('SELECT * FROM clients WHERE ukey = ?').bind(c.username.toLowerCase()).first() : null;
     const pays = (await env.DB.prepare('SELECT p.*, a.username AS account_username FROM mp_payments p LEFT JOIN contacts k ON k.id = p.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE p.contact_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY p.ts DESC LIMIT 20').bind(...ids).all()).results || [];
-    return json({ contact: c, messages: (msgs.results || []).reverse(), orders: orders.results || [], openCase: cs || null, ficha: ficha || null, twins, payments: pays });
+    // Si igual quedó la copia de Instagram junto al mensaje enviado desde APIMar, se muestra una sola vez
+    const lista = (msgs.results || []).reverse();
+    const propios = lista.filter((x) => x.direction === 'out' && x.sent_by !== 'app');
+    const limpia = lista.filter((x) => !(x.direction === 'out' && x.sent_by === 'app' && propios.some((y) => Math.abs(y.ts - x.ts) < 300e3 && sameMsg(y.text, x.text))));
+    return json({ contact: c, messages: limpia, orders: orders.results || [], openCase: cs || null, ficha: ficha || null, twins, payments: pays });
   }
   // Foto, video, audio o archivo de un mensaje: se le pide a Instagram en el momento (los enlaces de Meta vencen) y se guarda
   const mMedia = path.match(/^\/api\/messages\/([^/]+)\/media$/);
