@@ -542,3 +542,13 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   await new Promise((r) => setTimeout(r, 5)); await send('op1', '¿siguen ahí?');
   ok(await inList(), 'si la clienta escribe de nuevo, vuelve a aparecer como esperando');
 }
+// ---- alertas: «✓ Resuelto» las saca de la lista ----
+{
+  db.prepare("INSERT INTO alerts (id, ts, kind, text, link) VALUES ('al-t1', ?, 'lento', 'alerta de prueba 1', 'bandeja'), ('al-t2', ?, 'pago', 'alerta de prueba 2', 'pedidos')").run(Date.now(), Date.now());
+  const a0 = (await call('/api/alerts')).d;
+  const r = (await call('/api/alerts/al-t1/done', {})).d;
+  const a1 = (await call('/api/alerts')).d;
+  ok(r.total === a0.total - 1 && !a1.alerts.find((x) => x.id === 'al-t1') && a1.alerts.find((x) => x.id === 'al-t2'), 'alerta resuelta sale de la lista y baja el contador');
+  const r2 = (await call('/api/alerts/todas/done', {})).d;
+  ok(r2.total === 0 && (await call('/api/alerts')).d.alerts.length === 0 && (await call('/api/heartbeat', { active: true })).d.alerts === 0, '«marcar todas como resueltas» deja la lista vacía');
+}

@@ -1330,7 +1330,7 @@ async function api(req, env, ctx, url) {
       .bind(me.id, minute, kind).run();
     const last = Number(await getSetting(env, 'last_cron', '0'));
     if (now() - last > 5 * 60e3) { await setSetting(env, 'last_cron', String(now())); ctx.waitUntil(cron(env).then(() => importHistory(env, 2)).catch(() => {})); }
-    const unread = isAdmin ? await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE seen = 0').first() : null;
+    const unread = isAdmin ? await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE seen < 2').first() : null;
     const waiting = await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE ' + PEND + ' AND ' + NOT_WA).first();
     // Mensajes nuevos desde la última vez que esta pantalla preguntó (para la notificación «Nuevo mensaje de…»)
     const top = await env.DB.prepare('SELECT COALESCE(MAX(rowid), 0) AS r FROM messages').first();
@@ -1867,8 +1867,18 @@ async function api(req, env, ctx, url) {
     return json({ ok: true, results, lastWebhook: parse(await getSetting(env, 'last_webhook', '')), lastUnknown: parse(await getSetting(env, 'last_unknown_webhook', '')), log: parse(await getSetting(env, 'webhook_log', '[]')) || [] });
   }
   if (path === '/api/alerts') {
-    const rows = await env.DB.prepare('SELECT * FROM alerts ORDER BY ts DESC LIMIT 100').all();
-    return json({ alerts: rows.results || [] });
+    // seen: 0 nueva, 1 vista, 2 resuelta (las resueltas ya no se muestran)
+    const rows = await env.DB.prepare('SELECT * FROM alerts WHERE seen < 2 ORDER BY ts DESC LIMIT 200').all();
+    const tot = await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE seen < 2').first();
+    return json({ alerts: rows.results || [], total: tot ? tot.n : 0 });
+  }
+  const mAlDone = path.match(/^\/api\/alerts\/([^/]+)\/done$/);
+  if (mAlDone && method === 'POST') {
+    // «✓ Resuelto»: sale de la lista. Con id «todas» se limpian todas las pendientes.
+    if (mAlDone[1] === 'todas') await env.DB.prepare('UPDATE alerts SET seen = 2 WHERE seen < 2').run();
+    else await env.DB.prepare('UPDATE alerts SET seen = 2 WHERE id = ?').bind(mAlDone[1]).run();
+    const tot = await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE seen < 2').first();
+    return json({ ok: true, total: tot ? tot.n : 0 });
   }
   if (path === '/api/alerts/seen' && method === 'POST') {
     await env.DB.prepare('UPDATE alerts SET seen = 1 WHERE seen = 0').run();

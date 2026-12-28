@@ -939,9 +939,14 @@ function personCard(u, d) {
 async function viewAlerts() {
   const d = await api('/api/alerts');
   const icon = { devolucion: '💸', lento: '🐢', problema: '🔴', pedido: '🛍️', pago: '🧾', pagado: '✅', riesgo: '⚠️', retiro: '📦' };
-  $('#main').innerHTML = `<div class="row"><h1 class="grow">Alertas</h1><button class="sec" id="seen">Marcar todo como visto</button></div><div class="card" style="padding:0">${d.alerts.map((a) => `<div class="alert ${a.seen ? '' : 'new'}" data-l="${esc(a.link)}" style="cursor:pointer"><div class="row"><span>${icon[a.kind] || '•'}</span><span class="grow">${esc(a.text)}</span><span class="small mute">${dt(a.ts)}</span></div></div>`).join('') || '<div class="empty">Sin alertas</div>'}</div>`;
-  $('#seen').onclick = async () => { await api('/api/alerts/seen', {}); state.alerts = 0; viewAlerts(); paintBadges(); };
-  document.querySelectorAll('.alert').forEach((a) => a.onclick = () => { const [v, id] = (a.dataset.l || '').split(':'); if (!v) return; if (v === 'problemas' && id) state.caseId = id; state.view = v; location.hash = v; render(); });
+  state.alerts = d.total; paintBadges();
+  $('#main').innerHTML = `<div class="row"><h1 class="grow">Alertas <span class="chip">${d.total} pendientes</span></h1>${d.alerts.length ? '<button class="sec" id="alltodo">✓ Marcar todas como resueltas</button>' : ''}</div>
+    <p class="small mute">Toca <b>✓ Resuelto</b> para sacar una alerta de la lista. Si tocas el texto, se abre y también queda resuelta.</p>
+    <div class="card" style="padding:0">${d.alerts.map((a) => `<div class="alert ${a.seen ? '' : 'new'}" data-id="${a.id}"><div class="row"><span>${icon[a.kind] || '•'}</span><span class="grow al-open" data-l="${esc(a.link)}" style="cursor:pointer">${esc(a.text)}</span><span class="small mute">${dt(a.ts)}</span><button class="al-ok" data-id="${a.id}" style="background:var(--green);white-space:nowrap">✓ Resuelto</button></div></div>`).join('') || '<div class="empty">🎉 No hay alertas pendientes</div>'}</div>`;
+  const done = async (id, row) => { const r = await api('/api/alerts/' + id + '/done', {}); state.alerts = r.total; paintBadges(); return r; };
+  document.querySelectorAll('.al-ok').forEach((b) => b.onclick = async () => { b.disabled = true; const r = await done(b.dataset.id); const row = b.closest('.alert'); row.remove(); const ch = document.querySelector('h1 .chip'); if (ch) ch.textContent = r.total + ' pendientes'; if (!document.querySelector('.alert')) viewAlerts(); });
+  if ($('#alltodo')) $('#alltodo').onclick = () => modal(`<h2>¿Marcar las ${d.total} alertas como resueltas?</h2><p>Se van a sacar todas de la lista.</p><div class="row" style="justify-content:flex-end"><button class="ghost" id="mno">No</button><button id="msi">Sí, limpiar todas</button></div>`, (m) => { m.querySelector('#mno').onclick = () => m.remove(); m.querySelector('#msi').onclick = async () => { await done('todas'); m.remove(); viewAlerts(); }; });
+  document.querySelectorAll('.al-open').forEach((a) => a.onclick = async () => { const [v, id] = (a.dataset.l || '').split(':'); await done(a.closest('.alert').dataset.id); if (!v) return viewAlerts(); go(a.dataset.l); });
 }
 
 // ---------- AJUSTES (solo Mar) ----------
