@@ -2057,6 +2057,12 @@ export default {
       }
       if (url.pathname === '/oauth/start') return oauthStart(req, env, url);
       if (url.pathname === '/oauth/callback') return oauthCallback(req, env, url);
+      // Para instalar APIMar en la pantalla de inicio del celular (iPhone: Compartir › Agregar a inicio)
+      if (url.pathname === '/manifest.json') return json({ name: 'APIMar', short_name: 'APIMar', start_url: '/', display: 'standalone', background_color: '#fbf7f8', theme_color: '#c2527a', icons: [{ src: '/icono-180.png', sizes: '180x180', type: 'image/png' }, { src: '/icono-512.png', sizes: '512x512', type: 'image/png' }] });
+      if (url.pathname === '/icono-180.png' || url.pathname === '/apple-touch-icon.png' || url.pathname === '/apple-touch-icon-precomposed.png' || url.pathname === '/icono-512.png') {
+        const b = Uint8Array.from(atob(url.pathname === '/icono-512.png' ? ICON_512 : ICON_180), (ch) => ch.charCodeAt(0));
+        return new Response(b, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=604800' } });
+      }
       if (url.pathname === '/privacidad') return new Response(PRIVACY_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
       if (url.pathname === '/export/ventas') {
         const k = await getSetting(env, 'export_key', '');
