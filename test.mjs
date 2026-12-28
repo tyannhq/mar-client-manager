@@ -70,6 +70,12 @@ ok((await call('/api/alerts')).d.alerts.some(a=>a.kind==='lento'),'alerta a Mar 
 ok((await call('/api/refunds',{amount:'24990',reason:'pagó doble',order_id:oid})).s===200,'pide devolución');
 {const r=(await call('/api/refunds')).d.refunds[0]; ok(r.boleta_folio==='1234'&&r.courier==='Starken','devolución trae boleta y courier');
  await call('/api/refunds/'+r.id+'/boleta',{}); await call('/api/refunds/'+r.id+'/pagada',{}); ok((await call('/api/refunds')).d.refunds[0].status==='pagada','devolución transferida');}
+{ const o=db.prepare("SELECT id FROM orders LIMIT 1").get().id; db.prepare('UPDATE orders SET shipped_at=NULL WHERE id=?').run(o);
+  ok((await call('/api/orders/'+o+'/claude-queue',{courier:'Blue Express'})).s===400,'cola: rechaza Blue Express');
+  ok((await call('/api/orders/'+o+'/claude-queue',{courier:'Starken'})).s===200,'cola: agrega Starken');
+  ok((await call('/api/claude-queue')).d.queue.some(q=>q.id===o&&q.courier==='Starken'),'cola: Claude la ve');
+  await call('/api/orders/'+o+'/shipped',{tracking:'987654'});
+  ok(!(await call('/api/claude-queue')).d.queue.some(q=>q.id===o) && db.prepare('SELECT tracking FROM orders WHERE id=?').get(o).tracking==='987654','cola: preingresado sale de la cola con N°'); }
 ok(typeof (await call('/')).d==='string','sirve la página');
 // ---- traer chats: páginas chicas, reintento a la mitad y errores detallados ----
 {

@@ -118,6 +118,8 @@ const SCHEMA = [
 ];
 
 const MIGRATIONS = [
+  'ALTER TABLE orders ADD COLUMN claude_queue INTEGER',
+  'ALTER TABLE orders ADD COLUMN tracking TEXT',
   'ALTER TABLE contacts ADD COLUMN slow_alerted INTEGER',
   "ALTER TABLE contacts ADD COLUMN platform TEXT DEFAULT 'instagram'",
   'ALTER TABLE contacts ADD COLUMN phone TEXT',
@@ -1790,9 +1792,21 @@ async function api(req, env, ctx, url) {
     }
     return json({ ok: true });
   }
+  // Cola de preingresos para Claude (Claude la lee desde el navegador de Mar, con su sesión)
+  if (path === '/api/claude-queue' && method === 'GET') {
+    const rows = await env.DB.prepare("SELECT o.id, o.items, o.total, o.pay_method, o.courier, o.boleta, o.boleta_folio, o.claude_queue, c.username, c.name, f.nombre, f.rut, f.telefono, f.direccion, f.comuna, f.mail, f.obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.claude_queue IS NOT NULL AND o.shipped_at IS NULL ORDER BY o.claude_queue").all();
+    return json({ queue: rows.results || [] });
+  }
+  const mQ = path.match(/^\/api\/orders\/([^/]+)\/claude-queue$/);
+  if (mQ && method === 'POST') {
+    const c = ['Starken', 'Chilexpress'].includes(body.courier) ? body.courier : null;
+    if (!body.undo && !c) return bad('Claude hace los preingresos de Starken y Chilexpress');
+    await env.DB.prepare('UPDATE orders SET claude_queue = ?, courier = COALESCE(?, courier) WHERE id = ?').bind(body.undo ? null : now(), c, mQ[1]).run();
+    return json({ ok: true });
+  }
   const mShip = path.match(/^\/api\/orders\/([^/]+)\/shipped$/);
   if (mShip && method === 'POST') {
-    await env.DB.prepare('UPDATE orders SET shipped_at = ?, shipped_by = ? WHERE id = ?').bind(body.undo ? null : now(), body.undo ? null : me.id, mShip[1]).run();
+    await env.DB.prepare('UPDATE orders SET shipped_at = ?, shipped_by = ?, tracking = ?, claude_queue = CASE WHEN ? THEN claude_queue ELSE NULL END WHERE id = ?').bind(body.undo ? null : now(), body.undo ? null : me.id, body.undo ? null : (String(body.tracking || '').trim().slice(0, 60) || null), body.undo ? 1 : 0, mShip[1]).run();
     return json({ ok: true });
   }
 

@@ -822,14 +822,36 @@ async function viewOrders() {
     modal(`<h2>Realizar preingreso</h2><p class="small mute">${esc(o.username ? '@' + o.username : (o.name || ''))} · ${esc(o.items || '')}</p><label>¿Por cuál empresa se envía?</label>
       ${CO.map((c, i) => `<label style="display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0"><input type="radio" name="co" value="${c}" ${o.courier === c || (!o.courier && i === 0) ? 'checked' : ''} style="width:auto"> ${c}</label>`).join('')}
       <p class="small mute">Al continuar copio los datos de envío y abro la página de la empresa para pegarlos.</p>
-      <button id="cl" style="width:100%;margin-bottom:8px">🤖 Que Claude haga el preingreso</button>
-      <p class="small mute" style="margin-top:0">Copia el pedido completo con las instrucciones. Después abre el Claude de tu computador (el que maneja Chrome) y pégalo.</p>
+      <button id="cl" style="width:100%;margin-bottom:8px">🤖 Que lo haga Claude (Starken o Chilexpress)</button>
+      <p class="small mute" style="margin-top:0">Queda en la cola de Claude. Cuando quieras, dile a Claude: «haz los preingresos de la cola».</p>
+      <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Lo hago yo: copiar datos y abrir</button></div>`, (w) => {
+      $('#no', w).onclick = () => w.remove();
+      $('#cl', w).onclick = async () => { const c = $('input[name=co]:checked', w).value;
+        if (!['Starken', 'Chilexpress'].includes(c)) { toast('Claude hace los preingresos de Starken y Chilexpress. Elige una de esas dos.'); return; }
+        try { await api('/api/orders/' + o.id + '/claude-queue', { courier: c }); } catch (e) { toast(e.message); return; }
+        w.remove(); toast('🤖 En la cola de Claude (' + c + '). Dile a Claude: «haz los preingresos de la cola».'); viewOrders(); };
+      $('#si', w).onclick = async () => { try { await api('/api/contacts/' + encodeURIComponent(o.contact_id) + '/payment', { kind: $('#fk', w).value, amount: String(falta), total: String(o.total || ''), order_id: o.id, ref: 'Pago completo (marcado en Pedidos)' }); w.remove(); toast('Pago completo: pasó a Pagados'); viewOrders(); } catch (e) { toast(e.message); } };
+    }); });
+  document.querySelectorAll('[data-notyet]').forEach((b) => b.onclick = () => toast('Queda en Abonados hasta que pague el resto'));
+  document.querySelectorAll('[data-mkb]').forEach((b) => b.onclick = async () => { const o = byId(b.dataset.mkb);
+    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
+    if (o.boleta !== 'si') await api('/api/orders/' + o.id + '/boleta', { decision: 'si' });
+    await copy(textoLioren(o)); confirmGo('Realizar boleta', 'Copié los datos de la boleta. En Lioren entra a <b>Emitir boleta</b> y toca tu favorito <b>«Rellenar con APIMar»</b> (en EMISOR llena los datos de la clienta; en DETALLE, el producto y el precio). Revisa y emite. Después anota el N° de boleta aquí.' + (localStorage.getItem('bm_ok') ? '' : '<br><br>¿Todavía no tienes el favorito? Está en <b>Ajustes › Lioren</b>.'), LINKS.lioren, viewOrders); });
+  document.querySelectorAll('[data-pre]').forEach((b) => b.onclick = () => { const o = byId(b.dataset.pre);
+    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
+    const CO = ['Blue Express', 'Chilexpress', 'Starken', 'Correos de Chile'];
+    modal(`<h2>Realizar preingreso</h2><p class="small mute">${esc(o.username ? '@' + o.username : (o.name || ''))} · ${esc(o.items || '')}</p><label>¿Por cuál empresa se envía?</label>
+      ${CO.map((c, i) => `<label style="display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0"><input type="radio" name="co" value="${c}" ${o.courier === c || (!o.courier && i === 0) ? 'checked' : ''} style="width:auto"> ${c}</label>`).join('')}
+      <p class="small mute">Al continuar copio los datos de envío y abro la página de la empresa para pegarlos.</p>
+      <button id="cl" style="width:100%;margin-bottom:8px">🤖 Que lo haga Claude (Starken o Chilexpress)</button>
+      <p class="small mute" style="margin-top:0">Queda en la cola de Claude. Cuando quieras, dile a Claude: «haz los preingresos de la cola».</p>
       <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Lo hago yo: copiar datos y abrir</button></div>`, (w) => {
       $('#no', w).onclick = () => w.remove();
       $('#cl', w).onclick = async () => { const c = $('input[name=co]:checked', w).value; await copy(textoClaude(o, c)); await api('/api/orders/' + o.id + '/courier', { courier: c }); w.remove();
         modal(`<h2>✅ Pedido copiado para Claude</h2><ol style="padding-left:18px;line-height:1.7"><li>Abre el <b>Claude de tu computador</b> (el que maneja Chrome).</li><li><b>Pega</b> el mensaje (Cmd + V) y envíalo.</li><li>Claude abre <b>${esc(c)}</b>; tú inicias sesión con tu usuario.</li><li>Revisa el resumen antes de confirmar.</li><li>Al terminar, vuelve aquí y toca <b>«Marcar preingresado»</b>.</li></ol><div class="row"><button class="sec grow" id="again">Copiar de nuevo</button><button class="grow" id="okc">Listo</button></div>`, (w2) => { $('#okc', w2).onclick = () => { w2.remove(); viewOrders(); }; $('#again', w2).onclick = async () => { await copy(textoClaude(o, c)); toast('Copiado de nuevo'); }; }); };
       $('#si', w).onclick = async () => { const c = $('input[name=co]:checked', w).value; await copy(textoEnvio(o, c)); await api('/api/orders/' + o.id + '/courier', { courier: c }); window.open(LINKS[c], '_blank', 'noopener'); w.remove(); toast('Datos copiados: pégalos en ' + c + '. Cuando termines, toca «Marcar preingresado».'); viewOrders(); };
     }); });
+  document.querySelectorAll('[data-unq]').forEach((b) => b.onclick = async (e) => { e.preventDefault(); await api('/api/orders/' + b.dataset.unq + '/claude-queue', { undo: true }); viewOrders(); });
   document.querySelectorAll('[data-sh]').forEach((b) => b.onclick = async () => { await api('/api/orders/' + b.dataset.sh + '/shipped', { undo: !!b.dataset.undo }); viewOrders(); });
   document.querySelectorAll('[data-a]').forEach((b) => b.onclick = async () => {
     let note = '';
@@ -866,7 +888,8 @@ function preHtml(o) {
   if (o.boleta === 'no' || (o.boleta === 'si' && o.boleta_folio)) h += `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><button class="${o.shipped_at ? 'sec' : 'green'}" data-pre="${o.id}">📦 ${o.boleta ? '2) ' : ''}Realizar preingreso</button></div>`;
   else if (o.boleta === 'si') h += '<div class="small mute" style="margin-top:6px">Después de hacer la boleta y anotar su N°, aparece «Realizar preingreso».</div>';
   if (o.courier) h += `<div class="small mute">Envío por ${esc(o.courier)}</div>`;
-  if (o.shipped_at) h += `<div class="small" style="color:var(--green);font-weight:700">Preingresado ${dt(o.shipped_at)}</div>`;
+  if (o.claude_queue && !o.shipped_at) h += `<div class="small" style="color:#6b4bd6;font-weight:700;margin-top:6px">🤖 En la cola de Claude · ${esc(o.courier || '')} <a href="#" data-unq="${o.id}">quitar</a></div>`;
+  if (o.shipped_at) h += `<div class="small" style="color:var(--green);font-weight:700">Preingresado ${dt(o.shipped_at)}${o.tracking ? ' · N° ' + esc(o.tracking) : ''}</div>`;
   return h;
 }
 function prompt2() { const v = window.prompt('¿Dónde viste el pago? (ej: Mercado Pago, BancoEstado, Tarjeta)', 'Transferencia revisada'); return v; }
