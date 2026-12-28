@@ -509,3 +509,21 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const st = (await call('/api/assistant')).d;
   ok(pr.status === 200 && st.improvements.find((i) => i.num === 1).status === 'hecha' && /Mejora #1 lista/.test(st.messages[st.messages.length - 1].text), 'al marcarla hecha, el asistente avisa en el chat');
 }
+// ---- notificación «Nuevo mensaje de…» con categoría ----
+{
+  const send = async (id, text, att) => { const body = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id }, recipient: { id: '17841' }, timestamp: Date.now(), message: Object.assign({ mid: 'mid-nt-' + id + Math.random() }, text ? { text } : {}, att ? { attachments: [{ type: 'image', payload: { url: 'https://x/y.jpg' } }] } : {}) }] }] });
+    const sig = 'sha256=' + crypto.createHmac('sha256', 'secreto').update(body).digest('hex');
+    await W.fetch(new Request('https://x/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': sig } }), env, ctx); await Promise.all(ctx.w); };
+  let h = (await call('/api/heartbeat', { active: true })).d;
+  ok(h.cursor > 0 && h.news.length === 0, 'primera consulta: no avisa mensajes viejos');
+  await send('nt1', 'Hola! ya me llegó el pedido, todo perfecto gracias');
+  await send('nt2', 'aún no me llega mi pedido y ya pasaron 2 semanas');
+  await send('nt3', '', true);
+  await send('nt4', 'hola, ¿tienen talla M?');
+  await send('nt5', 'cuando me llega? tienen número de seguimiento?');
+  const h2 = (await call('/api/heartbeat', { active: true, cursor: h.cursor })).d;
+  const cat = (id) => (h2.news.find((n) => n.id === id) || {}).cat;
+  ok(cat('nt1') === 'recibido' && cat('nt2') === 'problema' && cat('nt3') === 'foto' && cat('nt4') === 'pregunta' && cat('nt5') === 'envio', 'cada mensaje nuevo llega con su categoría: ' + h2.news.map((n) => n.cat).join(','));
+  const h3 = (await call('/api/heartbeat', { active: true, cursor: h2.cursor })).d;
+  ok(h3.news.length === 0, 'no se avisa dos veces el mismo mensaje');
+}

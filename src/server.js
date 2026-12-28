@@ -123,6 +123,7 @@ const MIGRATIONS = [
   'ALTER TABLE contacts ADD COLUMN phone TEXT',
   'ALTER TABLE accounts ADD COLUMN page_id TEXT',
   'ALTER TABLE contacts ADD COLUMN hist_from INTEGER',
+  'ALTER TABLE messages ADD COLUMN cat TEXT',
   'ALTER TABLE contacts ADD COLUMN no_profile INTEGER',
   'ALTER TABLE contacts ADD COLUMN hist_tried INTEGER',
   'CREATE TABLE IF NOT EXISTS mp_payments (id TEXT PRIMARY KEY, contact_id TEXT, order_id TEXT, amount INTEGER, status TEXT, ts INTEGER)',
@@ -257,6 +258,26 @@ async function fetchProfile(env, accountId, igsid) {
 function detectByRules(text) {
   for (const [type, re] of PROBLEM_RULES) if (re.test(text)) return type;
   return null;
+}
+
+// Categoría de cada mensaje que llega, para la notificación «Nuevo mensaje de…» (reglas simples, sin IA: tiene que ser al instante)
+const CAT_RECIBIDO = /(ya (me )?lleg[oó]|me lleg[oó] (todo|bien|el pedido|mi pedido|el paquete|mi paquete|la ropa)|lleg[oó] (todo )?(bien|perfecto|s[uú]per)|ya (lo|la|los|las) (recib[ií]|tengo|retir[eé])|recib[ií] (mi|el|la|los|las|todo|conforme)|recibido conforme|ya retir[eé])/i;
+const CAT_PAGO = /(transfer|comprobante|ya pagu[eé]|pagu[eé]|pago (listo|hecho|realizado)|ya (est[aá] )?(pagado|listo el pago)|deposit|abon[eé]|te abono|hice el pago)/i;
+const CAT_ENVIO = /(cu[aá]ndo (me )?(llega|lo env[ií]an|la env[ií]an|env[ií]an|despachan|sale)|seguimiento|tracking|n[uú]mero de (env[ií]o|orden|gu[ií]a)|ya (lo |la )?(enviaron|despacharon)|d[oó]nde (est[aá]|viene) mi (pedido|paquete))/i;
+const CAT_RETIRO = /(retir(o|ar|arlo|arla)|paso a buscar|pasar a buscar|ir a buscar|direcci[oó]n de (la )?tienda|horario)/i;
+function msgCategory(text, att) {
+  const t = String(text || '');
+  if (detectByRules(t)) return 'problema';
+  if (CAT_RECIBIDO.test(t)) return 'recibido';
+  if (att && att.type === 'image' && !t) return 'foto';
+  if (CAT_PAGO.test(t)) return 'pago';
+  if (/\d{1,2}\.?\d{3}\.?\d{3}\s?-?\s?[\dkK]\b/.test(t) || (/9[\s.-]?\d{4}[\s.-]?\d{4}/.test(t) && t.split('\n').length >= 2)) return 'datos';
+  if (CAT_ENVIO.test(t)) return 'envio';
+  if (BUY_RE.test(t)) return 'compra';
+  if (CAT_RETIRO.test(t)) return 'retiro';
+  if (ASK_RE.test(t) || /\?/.test(t)) return 'pregunta';
+  if (att && !t) return 'archivo';
+  return 'mensaje';
 }
 
 async function classifyWithAI(env, text) {
@@ -441,8 +462,8 @@ async function processEvent(env, accountId, ev) {
     return;
   }
 
-  const ins = await env.DB.prepare('INSERT OR IGNORE INTO messages (id, contact_id, account_id, direction, text, attachment, ts, sent_by, mid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(uid(), contactId, accountId, 'in', shown, attachment, ts, null, msg.mid || null).run();
+  const ins = await env.DB.prepare('INSERT OR IGNORE INTO messages (id, contact_id, account_id, direction, text, attachment, ts, sent_by, mid, cat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(uid(), contactId, accountId, 'in', shown, attachment, ts, null, msg.mid || null, msgCategory(text, att)).run();
   if (ins && ins.meta && ins.meta.changes === 0) return; // Meta mandó el mismo aviso dos veces: ya está guardado
   await env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = ?, waiting_since = COALESCE(waiting_since, ?), last_text = ? WHERE id = ?')
     .bind(ts, ts, ts, shown, contactId).run();
@@ -816,6 +837,7 @@ async function handleMpWebhook(req, env, url) {
 const ASST_GUIDE = `APIMar es el sistema interno de Fashion Store by Mar para atender los mensajes de Instagram y llevar las ventas.
 MENÚ:
 - Mi día: tareas y avisos del día.
+- Notificaciones: cuando llega un mensaje de Instagram aparece arriba a la derecha «Nuevo mensaje de…» con su categoría (problema, avisa que recibió su pedido, pago, datos de envío, pregunta por su envío, quiere comprar, retiro, pregunta) y suena un aviso; al tocarla se abre el chat. Para que avise con la pestaña escondida hay que permitir las notificaciones en «Mi día».
 - Bandeja: chats de Instagram de @fashionstorevr (los de @fashionistbymar llegarán cuando Meta apruebe el permiso). Se abre un chat, se escribe abajo y se toca Enviar. Botones del chat: Registrar compra, Mandar datos de transferencia, Mandar link de Mercado Pago, Registrar pago. A la derecha del chat están la ficha de la clienta, sus Pagos y sus Pedidos. Instagram solo deja responder hasta 24 horas después del último mensaje de la clienta (hasta 7 días cuando Meta apruebe el permiso «agente humano»). WhatsApp no se responde desde el sistema.
 - Clientas: libreta con la ficha de cada clienta (nombre, RUT, teléfono, dirección, comuna, mail). Las que compran y mandan sus datos por el chat quedan guardadas solas; si mandan datos distintos, el chat pregunta si se quieren modificar.
 - Pedidos: cuatro columnas. «No pagados», «Abonados» (pagó una parte; pregunta «¿ya realizó su pago al 100%?» y con «Sí, completó su pago» pasa a Pagados), «Pago por revisar» (mandó comprobante sin confirmar) y «Pagados». En Pagados: primero «¿Quieres hacer boleta?» (Sí o No). Si es Sí: «Realizar boleta» copia los datos y abre Lioren, donde el favorito «Rellenar con APIMar» llena el formulario; después «Anotar N° de boleta». Luego «Realizar preingreso»: se elige Blue Express, Chilexpress, Starken o Correos de Chile, se copian los datos y se abre la página de la empresa; al terminar, «Marcar preingresado».
@@ -1306,7 +1328,14 @@ async function api(req, env, ctx, url) {
     if (now() - last > 5 * 60e3) { await setSetting(env, 'last_cron', String(now())); ctx.waitUntil(cron(env).then(() => importHistory(env, 2)).catch(() => {})); }
     const unread = isAdmin ? await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE seen = 0').first() : null;
     const waiting = await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE waiting_since IS NOT NULL AND ' + NOT_WA).first();
-    return json({ ok: true, alerts: unread ? unread.n : 0, waiting: waiting ? waiting.n : 0 });
+    // Mensajes nuevos desde la última vez que esta pantalla preguntó (para la notificación «Nuevo mensaje de…»)
+    const top = await env.DB.prepare('SELECT COALESCE(MAX(rowid), 0) AS r FROM messages').first();
+    let news = [];
+    const cur = Number(body.cursor);
+    if (body.cursor != null && Number.isFinite(cur) && top.r > cur) {
+      news = (await env.DB.prepare("SELECT m.contact_id AS id, m.text, m.cat, m.ts, c.username, c.name, a.username AS account FROM messages m JOIN contacts c ON c.id = m.contact_id LEFT JOIN accounts a ON a.id = m.account_id WHERE m.rowid > ? AND m.direction = 'in' AND m.cat IS NOT NULL AND m.ts > ? AND " + NOT_WA.replace(/platform/g, 'c.platform') + ' ORDER BY m.rowid LIMIT 8').bind(cur, now() - 15 * 60e3).all()).results || [];
+    }
+    return json({ ok: true, alerts: unread ? unread.n : 0, waiting: waiting ? waiting.n : 0, cursor: top.r, news });
   }
 
   if (path === '/api/home') return json(await homeData(env, me));
