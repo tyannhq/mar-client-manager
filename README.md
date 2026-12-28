@@ -4,7 +4,7 @@ Sistema propio de Fashion Store by Mar: bandeja de Instagram, clientas (libreto)
 
 - En vivo: https://mar-client-manager.pages.dev (Cloudflare Pages, cuenta de Mar)
 - Código: `src/server.js` (servidor) + `src/client.html` (pantallas). `python3 build.py` los junta en `dist/worker.js`.
-- Pruebas: `python3 build.py && cp dist/worker.js dist/worker.mjs && node --no-warnings test.mjs` (141 pruebas, base SQLite en memoria).
+- Pruebas: `python3 build.py && cp dist/worker.js dist/worker.mjs && node --no-warnings test.mjs` (149 pruebas, base SQLite en memoria).
 - Ver en local con datos de ejemplo: `node --no-warnings serve.mjs` → http://localhost:8787
 
 ## Cómo publicar
