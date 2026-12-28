@@ -124,6 +124,7 @@ const MIGRATIONS = [
   'ALTER TABLE accounts ADD COLUMN page_id TEXT',
   'ALTER TABLE contacts ADD COLUMN hist_from INTEGER',
   'ALTER TABLE messages ADD COLUMN cat TEXT',
+  'ALTER TABLE contacts ADD COLUMN opened_at INTEGER',
   'ALTER TABLE contacts ADD COLUMN no_profile INTEGER',
   'ALTER TABLE contacts ADD COLUMN hist_tried INTEGER',
   'CREATE TABLE IF NOT EXISTS mp_payments (id TEXT PRIMARY KEY, contact_id TEXT, order_id TEXT, amount INTEGER, status TEXT, ts INTEGER)',
@@ -136,6 +137,9 @@ const MIGRATIONS = [
 // Las clientas de WhatsApp llevan id «wa:<número>» y platform = 'whatsapp'
 const isWa = (c) => !!c && (c.platform === 'whatsapp' || String(c.id || '').startsWith('wa:'));
 const NOT_WA = "COALESCE(platform, 'instagram') <> 'whatsapp'";
+// «Esperando respuesta» = tiene un mensaje sin responder Y nadie ha abierto su chat desde que llegó (pedido de Mar)
+const PEND = 'waiting_since IS NOT NULL AND COALESCE(opened_at, 0) < COALESCE(last_in_at, waiting_since)';
+const pendOf = (c) => (c && c.waiting_since && (c.opened_at || 0) < (c.last_in_at || c.waiting_since) ? c.waiting_since : null);
 
 async function ensureSchema(env) {
   if (globalThis.__schemaOk) return;
@@ -1173,7 +1177,7 @@ async function cron(env) {
   }
   // 1b) Clientas esperando demasiado (3 veces la meta): aviso a la administradora, una vez
   const goalMs = Math.max(1, Number(await getSetting(env, 'goal_min', '10')) || 10) * 60000;
-  const slow = await env.DB.prepare('SELECT id, username, name, waiting_since FROM contacts WHERE waiting_since IS NOT NULL AND ' + NOT_WA + ' AND waiting_since < ? AND (slow_alerted IS NULL OR slow_alerted < waiting_since)').bind(t - 3 * goalMs).all();
+  const slow = await env.DB.prepare('SELECT id, username, name, waiting_since FROM contacts WHERE ' + PEND + ' AND ' + NOT_WA + ' AND waiting_since < ? AND (slow_alerted IS NULL OR slow_alerted < waiting_since)').bind(t - 3 * goalMs).all();
   for (const c of slow.results || []) {
     await addAlert(env, 'lento', (c.username ? '@' + c.username : (c.name || 'Una clienta')) + ' lleva ' + mm(t - c.waiting_since) + ' esperando respuesta', 'bandeja');
     await env.DB.prepare('UPDATE contacts SET slow_alerted = ? WHERE id = ?').bind(t, c.id).run();
@@ -1211,7 +1215,7 @@ async function homeData(env, me) {
   const t = now(); const start = dayStart(t);
   const goal = Math.max(1, Number(await getSetting(env, 'goal_min', '10')) || 10);
   const goalMs = goal * 60000;
-  const waiting = (await env.DB.prepare('SELECT id, username, name, waiting_since, last_text FROM contacts WHERE waiting_since IS NOT NULL AND ' + NOT_WA + ' ORDER BY waiting_since LIMIT 50').all()).results || [];
+  const waiting = (await env.DB.prepare('SELECT id, username, name, waiting_since, last_text FROM contacts WHERE ' + PEND + ' AND ' + NOT_WA + ' ORDER BY waiting_since LIMIT 50').all()).results || [];
   const answered = (await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE last_in_at >= ? AND waiting_since IS NULL').bind(start).first()).n;
   const cases = (await env.DB.prepare("SELECT k.id, k.created_at, c.username, c.name, (SELECT MAX(e.ts) FROM case_events e WHERE e.case_id = k.id AND e.user_id IS NOT NULL) AS last_user FROM cases k JOIN contacts c ON c.id = k.contact_id WHERE k.status = 'abierto'").all()).results || [];
   const resolvedToday = (await env.DB.prepare("SELECT COUNT(*) AS n FROM cases WHERE status = 'resuelto' AND closed_at >= ?").bind(start).first()).n;
@@ -1269,7 +1273,7 @@ async function teamStats(env, fromTs, toTs) {
       slow: slow.results || [], offers: offers.results || [], timeline: tl.results || [],
     });
   }
-  const waiting = await env.DB.prepare('SELECT COUNT(*) AS n, MIN(waiting_since) AS oldest FROM contacts WHERE waiting_since IS NOT NULL AND ' + NOT_WA).first();
+  const waiting = await env.DB.prepare('SELECT COUNT(*) AS n, MIN(waiting_since) AS oldest FROM contacts WHERE ' + PEND + ' AND ' + NOT_WA).first();
   const appReplies = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE sent_by = 'app' AND ts >= ? AND ts < ?").bind(fromTs, toTs).first();
   const types = await env.DB.prepare('SELECT tag, COUNT(*) AS n FROM contacts WHERE last_msg_at >= ? AND last_msg_at < ? AND tag IS NOT NULL GROUP BY tag').bind(fromTs, toTs).all();
   return { users: out, waiting: waiting ? waiting.n : 0, oldestWaiting: waiting ? waiting.oldest : null, appReplies: appReplies ? appReplies.n : 0, types: types.results || [] };
@@ -1327,7 +1331,7 @@ async function api(req, env, ctx, url) {
     const last = Number(await getSetting(env, 'last_cron', '0'));
     if (now() - last > 5 * 60e3) { await setSetting(env, 'last_cron', String(now())); ctx.waitUntil(cron(env).then(() => importHistory(env, 2)).catch(() => {})); }
     const unread = isAdmin ? await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE seen = 0').first() : null;
-    const waiting = await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE waiting_since IS NOT NULL AND ' + NOT_WA).first();
+    const waiting = await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE ' + PEND + ' AND ' + NOT_WA).first();
     // Mensajes nuevos desde la última vez que esta pantalla preguntó (para la notificación «Nuevo mensaje de…»)
     const top = await env.DB.prepare('SELECT COALESCE(MAX(rowid), 0) AS r FROM messages').first();
     let news = [];
@@ -1398,17 +1402,20 @@ async function api(req, env, ctx, url) {
     where += url.searchParams.get('canal') === 'whatsapp' ? " AND c.platform = 'whatsapp'" : " AND COALESCE(c.platform, 'instagram') <> 'whatsapp'";
     const accF = url.searchParams.get('acc') || '';
     if (accF) where += ' AND LOWER(COALESCE(a.username, \'\')) = ?';
-    if (filter === 'sin_responder') where += ' AND c.waiting_since IS NOT NULL';
+    if (filter === 'sin_responder') where += ' AND c.' + PEND.replace('COALESCE(opened_at', 'COALESCE(c.opened_at').replace('COALESCE(last_in_at, waiting_since)', 'COALESCE(c.last_in_at, c.waiting_since)');
     else if (['pregunta', 'compra', 'pago', 'problema'].includes(filter)) where += ' AND c.tag = \'' + filter + '\'';
     // La misma clienta (mismo usuario de Instagram) puede tener chat con las dos cuentas de la tienda
     const twin = "FROM contacts c2 LEFT JOIN accounts a2 ON a2.id = c2.account_id WHERE c.username IS NOT NULL AND c.username <> '' AND LOWER(c2.username) = LOWER(c.username) AND c2.account_id <> c.account_id ORDER BY c2.last_msg_at DESC LIMIT 1";
     const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at, (SELECT p.kind || char(124) || p.status || char(124) || COALESCE(p.amount, 0) || char(124) || COALESCE(p.total_due, 0) FROM mp_payments p WHERE p.contact_id = c.id AND p.ts > ' + (now() - 14 * 86400e3) + ' ORDER BY p.ts DESC LIMIT 1) AS last_pay FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(...(accF ? [q, q, accF.toLowerCase()] : [q, q])).all();
-    return json({ contacts: rows.results || [] });
+    return json({ contacts: (rows.results || []).map((c) => Object.assign(c, { waiting_since: pendOf(c) })) });
   }
   const mContact = path.match(/^\/api\/contacts\/([^/]+)$/);
   if (mContact && method === 'GET') {
     const c = await env.DB.prepare('SELECT c.*, a.username AS account_username FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE c.id = ?').bind(mContact[1]).first();
     if (!c) return bad('No existe', 404);
+    // Abrir el chat lo saca de «esperando respuesta» (si la pantalla está a la vista)
+    if (url.searchParams.get('visto') !== '0') { await env.DB.prepare('UPDATE contacts SET opened_at = ? WHERE id = ?').bind(now(), c.id).run(); c.opened_at = now(); }
+    c.waiting_since = pendOf(c);
     const msgs = await env.DB.prepare('SELECT m.*, u.name AS user_name FROM messages m LEFT JOIN users u ON u.id = m.sent_by WHERE m.contact_id = ? ORDER BY m.ts DESC LIMIT 100').bind(c.id).all();
     const twins = c.username && !isWa(c) ? ((await env.DB.prepare("SELECT c2.id, c2.last_msg_at, c2.last_in_at, c2.last_text, a2.username AS account_username FROM contacts c2 LEFT JOIN accounts a2 ON a2.id = c2.account_id WHERE c2.username IS NOT NULL AND LOWER(c2.username) = LOWER(?) AND c2.account_id <> ? ORDER BY c2.last_msg_at DESC").bind(c.username, c.account_id).all()).results || []) : [];
     const ids = [c.id, ...twins.map((t) => t.id)];

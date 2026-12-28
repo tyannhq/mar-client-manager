@@ -321,7 +321,7 @@ const chatCache = {};
 async function openChat(id, force) {
   const cached = chatCache[id];
   if (force && cached) renderChat(id, cached, true);
-  const d = await api('/api/contacts/' + encodeURIComponent(id));
+  const d = await api('/api/contacts/' + encodeURIComponent(id) + (document.visibilityState === 'visible' ? '' : '?visto=0'));
   chatCache[id] = d;
   if (state.contactId && state.contactId !== id) return; // ya se eligió otro chat
   renderChat(id, d, force && !cached);

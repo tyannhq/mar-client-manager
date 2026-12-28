@@ -97,7 +97,7 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(r.convs === 1 && r.msgs === 2 && r.errors.length === 0, 'trae chats aunque Meta pida menos datos: ' + JSON.stringify(r));
   ok(r.halved >= 1 && seen.some((u) => u.includes('/17841/conversations') && /limit=10\b/.test(u)), 'reintenta con la mitad del límite');
   ok(!seen.some((u) => u.includes('messages.limit')), 'no anida los mensajes dentro de la lista de chats');
-  const c5 = (await call('/api/contacts/555')).d; ok(c5.messages.length === 2 && c5.contact.waiting_since && c5.contact.tag === 'pregunta', 'chat importado: 2 mensajes de hoy, esperando y con etiqueta');
+  const c5 = (await call('/api/contacts/555?visto=0')).d; ok(c5.messages.length === 2 && c5.contact.waiting_since && c5.contact.tag === 'pregunta', 'chat importado: 2 mensajes de hoy, esperando y con etiqueta');
   const r2 = (await call('/api/import-history', { hours: 48 })).d; ok(r2.convs === 0 && r2.upToDate === 1, 'segunda vuelta: el chat ya está al día');
   const rm = (await call('/api/import-history', { hours: 720 })).d; ok(rm.msgs === 1 && (await call('/api/contacts/555')).d.messages.length === 3, 'al pedir el último mes trae lo más antiguo de un chat que ya estaba: ' + JSON.stringify(rm));
   const rm2 = (await call('/api/import-history', { hours: 720 })).d; ok(rm2.msgs === 0 && rm2.upToDate === 1, 'el mes ya quedó completo y no se vuelve a pedir');
@@ -526,4 +526,19 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(cat('nt1') === 'recibido' && cat('nt2') === 'problema' && cat('nt3') === 'foto' && cat('nt4') === 'pregunta' && cat('nt5') === 'envio', 'cada mensaje nuevo llega con su categoría: ' + h2.news.map((n) => n.cat).join(','));
   const h3 = (await call('/api/heartbeat', { active: true, cursor: h2.cursor })).d;
   ok(h3.news.length === 0, 'no se avisa dos veces el mismo mensaje');
+}
+// ---- abrir el chat lo saca de «esperando respuesta» ----
+{
+  const send = async (id, text) => { const body = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id }, recipient: { id: '17841' }, timestamp: Date.now(), message: { mid: 'mid-op-' + Math.random(), text } }] }] });
+    const sig = 'sha256=' + crypto.createHmac('sha256', 'secreto').update(body).digest('hex');
+    await W.fetch(new Request('https://x/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': sig } }), env, ctx); await Promise.all(ctx.w); };
+  const inList = async () => !!((await call('/api/contacts?filter=sin_responder&canal=instagram&acc=&q=')).d.contacts.find((c) => c.id === 'op1'));
+  await send('op1', 'hola, quiero saber de un vestido');
+  const w0 = (await call('/api/heartbeat', { active: true })).d.waiting;
+  ok(await inList(), 'mensaje sin abrir: aparece en «Sin responder»');
+  await call('/api/contacts/op1');
+  const w1 = (await call('/api/heartbeat', { active: true })).d.waiting;
+  ok(!(await inList()) && w1 === w0 - 1, 'al abrir el chat deja de estar «esperando respuesta» aunque no se haya respondido');
+  await new Promise((r) => setTimeout(r, 5)); await send('op1', '¿siguen ahí?');
+  ok(await inList(), 'si la clienta escribe de nuevo, vuelve a aparecer como esperando');
 }
