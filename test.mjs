@@ -490,3 +490,22 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   await call('/api/contacts/an1/payment', { kind: 'transferencia', amount: String(o0.total - o0.paid_amt), total: String(o0.total), order_id: 'o-an-b' });
   ok(db.prepare("SELECT status FROM orders WHERE id = 'o-an-b'").get().status === 'pagado', '«Sí, completó su pago»: pasa a Pagados');
 }
+// ---- asistente dentro de APIMar ----
+{
+  let r = await call('/api/assistant', { text: 'Quiero que en Pedidos se vea el teléfono de la clienta' });
+  ok(r.s === 200 && r.d.kind === 'mejora' && r.d.state.improvements.length === 1 && r.d.state.improvements[0].status === 'pendiente' && /mejora #1/.test(r.d.reply), 'asistente: un pedido de cambio queda anotado como mejora #1');
+  r = await call('/api/assistant', { text: 'Recuerda que los lunes no hay despacho' });
+  ok(r.d.kind === 'nota' && r.d.state.notes[0].text === 'los lunes no hay despacho', 'asistente: «recuerda que…» lo guarda en lo aprendido: ' + (r.d.state.notes[0] || {}).text);
+  r = await call('/api/assistant', { text: '¿Cómo anulo un pedido repetido?' });
+  ok(r.d.kind === 'pregunta' && r.d.state.improvements.length === 1 && r.d.reply.length > 10, 'asistente: una pregunta no crea mejoras');
+  const um = r.d.state.messages.filter((m) => m.role === 'user').pop();
+  r = await call('/api/assistant/mark/' + um.id, {});
+  ok(r.d.state.improvements.length === 2, '«Guardar como mejora» sobre un mensaje');
+  const key = (await call('/api/settings')).d.export_url.split('key=')[1];
+  const ex = (await call('/export/mejoras?key=' + key)).d;
+  ok(ex.pendientes.length === 2 && ex.pendientes[0].num === 1 && ex.notas.length === 1, 'el programador lee las mejoras pendientes');
+  ok((await call('/export/mejoras?key=mala')).s === 403, 'sin clave no se leen las mejoras');
+  const pr = await W.fetch(new Request('https://mcm.test/export/mejoras?key=' + key, { method: 'POST', body: JSON.stringify({ num: 1, status: 'hecha', note: 'El teléfono ya se ve en cada pedido' }) }), env, ctx);
+  const st = (await call('/api/assistant')).d;
+  ok(pr.status === 200 && st.improvements.find((i) => i.num === 1).status === 'hecha' && /Mejora #1 lista/.test(st.messages[st.messages.length - 1].text), 'al marcarla hecha, el asistente avisa en el chat');
+}

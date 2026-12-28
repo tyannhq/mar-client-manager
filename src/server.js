@@ -108,6 +108,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, usuario TEXT, ukey TEXT UNIQUE, red TEXT, nombre TEXT, rut TEXT, telefono TEXT, direccion TEXT, comuna TEXT, mail TEXT, obs TEXT, origen TEXT, updated_at INTEGER, updated_by TEXT)`,
   `CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY, contact_id TEXT NOT NULL, account_id TEXT NOT NULL, type TEXT, summary TEXT, status TEXT NOT NULL, created_at INTEGER, closed_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS case_events (id TEXT PRIMARY KEY, case_id TEXT NOT NULL, ts INTEGER, title TEXT, detail TEXT, user_id TEXT)`,
+  `CREATE TABLE IF NOT EXISTS asst_msgs (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, role TEXT NOT NULL, text TEXT, ts INTEGER, imp_id TEXT)`,
+  `CREATE TABLE IF NOT EXISTS improvements (id TEXT PRIMARY KEY, num INTEGER, user_id TEXT, text TEXT, status TEXT NOT NULL, created_at INTEGER, done_at INTEGER, note TEXT)`,
+  `CREATE TABLE IF NOT EXISTS asst_notes (id TEXT PRIMARY KEY, user_id TEXT, text TEXT, created_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS pickups (id TEXT PRIMARY KEY, contact_id TEXT, name TEXT, items TEXT, when_ts INTEGER, paid INTEGER, status TEXT NOT NULL, created_by TEXT, created_at INTEGER, morning_alert INTEGER DEFAULT 0, soon_alert INTEGER DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, ts INTEGER, kind TEXT, text TEXT, link TEXT, seen INTEGER DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS refunds (id TEXT PRIMARY KEY, contact_id TEXT, order_id TEXT, case_id TEXT, name TEXT, amount INTEGER, reason TEXT, status TEXT NOT NULL, boleta_folio TEXT, boleta_anulada INTEGER DEFAULT 0, preingreso_anulado INTEGER DEFAULT 0, courier TEXT, created_by TEXT, created_at INTEGER, done_at INTEGER)`,
@@ -807,6 +810,64 @@ async function handleMpWebhook(req, env, url) {
   return new Response('ok');
 }
 
+// ---------- asistente dentro de APIMar ----------
+// Conversa con Mar y el equipo: explica cómo usar el sistema, anota las mejoras que piden y recuerda lo que le enseñan.
+// No cambia el sitio por sí mismo: las mejoras quedan en una lista que el programador revisa (/export/mejoras).
+const ASST_GUIDE = `APIMar es el sistema interno de Fashion Store by Mar para atender los mensajes de Instagram y llevar las ventas.
+MENÚ:
+- Mi día: tareas y avisos del día.
+- Bandeja: chats de Instagram de @fashionstorevr (los de @fashionistbymar llegarán cuando Meta apruebe el permiso). Se abre un chat, se escribe abajo y se toca Enviar. Botones del chat: Registrar compra, Mandar datos de transferencia, Mandar link de Mercado Pago, Registrar pago. A la derecha del chat están la ficha de la clienta, sus Pagos y sus Pedidos. Instagram solo deja responder hasta 24 horas después del último mensaje de la clienta (hasta 7 días cuando Meta apruebe el permiso «agente humano»). WhatsApp no se responde desde el sistema.
+- Clientas: libreta con la ficha de cada clienta (nombre, RUT, teléfono, dirección, comuna, mail). Las que compran y mandan sus datos por el chat quedan guardadas solas; si mandan datos distintos, el chat pregunta si se quieren modificar.
+- Pedidos: cuatro columnas. «No pagados», «Abonados» (pagó una parte; pregunta «¿ya realizó su pago al 100%?» y con «Sí, completó su pago» pasa a Pagados), «Pago por revisar» (mandó comprobante sin confirmar) y «Pagados». En Pagados: primero «¿Quieres hacer boleta?» (Sí o No). Si es Sí: «Realizar boleta» copia los datos y abre Lioren, donde el favorito «Rellenar con APIMar» llena el formulario; después «Anotar N° de boleta». Luego «Realizar preingreso»: se elige Blue Express, Chilexpress, Starken o Correos de Chile, se copian los datos y se abre la página de la empresa; al terminar, «Marcar preingresado».
+- Para anular un pedido repetido o con error: abrir el chat de la clienta, tarjeta Pedidos, botón «Anular (repetido o error)» (solo la administradora).
+- Problemas: reclamos de clientas (no llegó, llegó otra cosa, etc.).
+- Retiros: retiros en tienda agendados.
+- Devoluciones: se pide la devolución y Mar transfiere y anula la boleta.
+- Panel del equipo, Alertas y Ajustes: solo la administradora. En Ajustes: conectar cuenta de Instagram, usuarios, respuestas automáticas, probar conexión con Mercado Pago y el botón de Lioren.
+PAGOS: las transferencias llegan a la cuenta de Mercado Pago. Cuando la clienta manda la foto del comprobante por el chat, APIMar revisa en Mercado Pago y confirma el pago solo (abono o pago completo). Si llega una transferencia sin comprobante, aparece una alerta.
+PLANILLA: las ventas pasan solas a la hoja «Ventas fuera de live» de Google cada 5 minutos (PAGADO verde, ABONADO celeste con lo que falta).`;
+const RE_NOTA = /^\s*(recuerda|recu[eé]rdate|acu[eé]rdate|aprende|aprend[eé]te|anota que|ten en cuenta|toma nota|de ahora en adelante|desde ahora|a partir de ahora)\b/i;
+const RE_PREG = /^\s*[¿]?\s*(c[oó]mo|d[oó]nde|qu[eé]|cu[aá]l|cu[aá]ndo|cu[aá]nto|por\s*qu[eé]|para qu[eé]|se puede|puedo|puedes explicar|expl[ií]came|qui[eé]n)\b/i;
+const RE_MEJORA = /(quiero que|quisiera|necesito|me gustar[ií]a|agr[eé]ga|a[ñn]ade|a[ñn]adir|cambia|cambiar|mejora|mejorar|arregla|corrige|no funciona|no me funciona|no aparece|no carga|no me deja|no se ve|falla|error|deber[ií]a|tiene que|tienes que|tendr[ií]a que|hay que|ponle|pon\b|saca\b|quita|elimina|haz que|hazlo|hacer que|cr[eé]a|falta\b|est[aá] malo|sale mal)/i;
+function asstKind(text) {
+  if (RE_NOTA.test(text)) return 'nota';
+  if (RE_PREG.test(text) || /\?\s*$/.test(text)) return 'pregunta';
+  if (RE_MEJORA.test(text)) return 'mejora';
+  return 'pregunta';
+}
+async function addImprovement(env, userId, text) {
+  const n = await env.DB.prepare('SELECT COALESCE(MAX(num), 0) + 1 AS n FROM improvements').first();
+  const id = uid(); const num = (n && n.n) || 1;
+  await env.DB.prepare("INSERT INTO improvements (id, num, user_id, text, status, created_at) VALUES (?, ?, ?, ?, 'pendiente', ?)").bind(id, num, userId, String(text).slice(0, 2000), now()).run();
+  return { id, num };
+}
+async function asstReply(env, me, text) {
+  if (!env.AI) return null;
+  try {
+    const notes = ((await env.DB.prepare('SELECT text FROM asst_notes ORDER BY created_at DESC LIMIT 40').all()).results || []).map((x) => '- ' + x.text).join('\n');
+    const done = ((await env.DB.prepare("SELECT num, text, note FROM improvements WHERE status = 'hecha' ORDER BY done_at DESC LIMIT 12").all()).results || []).map((x) => '- #' + x.num + ': ' + (x.note || x.text)).join('\n');
+    const hist = ((await env.DB.prepare('SELECT role, text FROM asst_msgs WHERE user_id = ? ORDER BY ts DESC LIMIT 8').bind(me.id).all()).results || []).reverse();
+    const sys = 'Eres el Asistente de APIMar. Hablas con ' + me.name + ' (' + (me.role === 'admin' ? 'administradora' : 'equipo') + ') de Fashion Store by Mar. '
+      + 'Responde SIEMPRE en español simple y corto, con pasos numerados cuando expliques cómo hacer algo. La persona no es técnica: no uses palabras de programación. '
+      + 'Usa SOLO la información de la guía y de lo aprendido. Si algo no está ahí, di que eso todavía no existe o que no lo sabes, y ofrece anotarlo como mejora (la persona puede tocar «Guardar como mejora»). '
+      + 'Nunca inventes funciones, botones ni resultados. Tú no puedes cambiar el sistema ni enviar mensajes a clientas: los cambios los hace el programador cuando revisa la lista de mejoras. No hables de precios de productos.\n\n'
+      + 'GUÍA DE APIMAR:\n' + ASST_GUIDE + (notes ? '\n\nLO QUE TE HAN ENSEÑADO:\n' + notes : '') + (done ? '\n\nMEJORAS YA HECHAS:\n' + done : '');
+    const messages = [{ role: 'system', content: sys }].concat(hist.map((h) => ({ role: h.role === 'user' ? 'user' : 'assistant', content: String(h.text || '').slice(0, 700) })), [{ role: 'user', content: text.slice(0, 1500) }]);
+    let out;
+    try { out = await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', { messages, max_tokens: 400 }); }
+    catch (e) { out = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', { messages, max_tokens: 400 }); }
+    const r = String((out && (out.response || out.result)) || '').trim();
+    return r ? r.slice(0, 2500) : null;
+  } catch (e) { return null; }
+}
+async function asstState(env, me) {
+  const admin = me.role === 'admin';
+  const messages = ((await env.DB.prepare('SELECT id, role, text, ts, imp_id FROM asst_msgs WHERE user_id = ? ORDER BY ts DESC LIMIT 60').bind(me.id).all()).results || []).reverse();
+  const improvements = (await env.DB.prepare('SELECT i.*, u.name AS user_name FROM improvements i LEFT JOIN users u ON u.id = i.user_id ' + (admin ? '' : 'WHERE i.user_id = ? ') + "ORDER BY CASE i.status WHEN 'pendiente' THEN 0 ELSE 1 END, i.created_at DESC LIMIT 100").bind(...(admin ? [] : [me.id])).all()).results || [];
+  const notes = (await env.DB.prepare('SELECT n.*, u.name AS user_name FROM asst_notes n LEFT JOIN users u ON u.id = n.user_id ORDER BY n.created_at DESC LIMIT 60').all()).results || [];
+  return { messages, improvements, notes, ai: !!env.AI };
+}
+
 // ---------- un pago mueve su pedido ----------
 // Une el pago con el pedido de la clienta (si no lo tenía) y actualiza el estado:
 // pagó todo → «pagado»; abonó → «no pagado» (con saldo pendiente), así aparece en la pestaña Pedidos.
@@ -1249,6 +1310,56 @@ async function api(req, env, ctx, url) {
   }
 
   if (path === '/api/home') return json(await homeData(env, me));
+
+  // ----- asistente -----
+  if (path === '/api/assistant' && method === 'GET') return json(await asstState(env, me));
+  if (path === '/api/assistant' && method === 'POST') {
+    const text = String(body.text || '').trim().slice(0, 2000);
+    if (!text) return bad('Escribe tu mensaje');
+    const kind = asstKind(text);
+    const mid = uid(); let imp = null; let reply;
+    if (kind === 'mejora') {
+      imp = await addImprovement(env, me.id, text);
+      reply = '📌 Anotado como mejora #' + imp.num + '. Queda en la lista para que el programador la haga. Si quieres, cuéntame más detalles (por ejemplo, en qué pantalla y cómo te gustaría que quedara).';
+    } else if (kind === 'nota') {
+      const nota = text.replace(RE_NOTA, '').replace(/^\s*(que|de que)\s+/i, '').replace(/^[\s:,]+/, '').trim() || text;
+      await env.DB.prepare('INSERT INTO asst_notes (id, user_id, text, created_at) VALUES (?, ?, ?, ?)').bind(uid(), me.id, nota.slice(0, 500), now()).run();
+      reply = '🧠 Listo, lo voy a recordar: «' + nota.slice(0, 300) + '».';
+    }
+    await env.DB.prepare('INSERT INTO asst_msgs (id, user_id, role, text, ts, imp_id) VALUES (?, ?, ?, ?, ?, ?)').bind(mid, me.id, 'user', text, now(), imp ? imp.id : null).run();
+    if (!reply) reply = (await asstReply(env, me, text)) || 'No pude pensar la respuesta ahora. Inténtalo de nuevo en un momento. Si es algo que quieres cambiar o que no funciona, toca «Guardar como mejora» en tu mensaje y queda anotado.';
+    await env.DB.prepare('INSERT INTO asst_msgs (id, user_id, role, text, ts) VALUES (?, ?, ?, ?, ?)').bind(uid(), me.id, 'assistant', reply, now() + 1).run();
+    return json({ ok: true, kind, reply, state: await asstState(env, me) });
+  }
+  const mAsMark = path.match(/^\/api\/assistant\/mark\/([^/]+)$/);
+  if (mAsMark && method === 'POST') {
+    // «Guardar como mejora» sobre un mensaje propio
+    const m = await env.DB.prepare("SELECT * FROM asst_msgs WHERE id = ? AND user_id = ? AND role = 'user'").bind(mAsMark[1], me.id).first();
+    if (!m) return bad('No existe', 404);
+    if (!m.imp_id) {
+      const imp = await addImprovement(env, me.id, m.text);
+      await env.DB.prepare('UPDATE asst_msgs SET imp_id = ? WHERE id = ?').bind(imp.id, m.id).run();
+      await env.DB.prepare('INSERT INTO asst_msgs (id, user_id, role, text, ts) VALUES (?, ?, ?, ?, ?)').bind(uid(), me.id, 'assistant', '📌 Guardado como mejora #' + imp.num + '.', now()).run();
+    }
+    return json({ ok: true, state: await asstState(env, me) });
+  }
+  const mImp = path.match(/^\/api\/improvements\/([^/]+)$/);
+  if (mImp && method === 'POST') {
+    const it = await env.DB.prepare('SELECT * FROM improvements WHERE id = ?').bind(mImp[1]).first();
+    if (!it) return bad('No existe', 404);
+    if (!isAdmin && it.user_id !== me.id) return bad('Solo la administradora', 403);
+    const st = ['pendiente', 'hecha', 'descartada'].includes(body.status) ? body.status : null;
+    if (!st) return bad('Estado no válido');
+    if (st === 'hecha' && !isAdmin) return bad('Solo la administradora', 403);
+    await env.DB.prepare('UPDATE improvements SET status = ?, done_at = ? WHERE id = ?').bind(st, st === 'pendiente' ? null : now(), it.id).run();
+    return json({ ok: true, state: await asstState(env, me) });
+  }
+  const mNote = path.match(/^\/api\/assistant\/notes\/([^/]+)\/delete$/);
+  if (mNote && method === 'POST') {
+    if (!isAdmin) return bad('Solo la administradora', 403);
+    await env.DB.prepare('DELETE FROM asst_notes WHERE id = ?').bind(mNote[1]).run();
+    return json({ ok: true, state: await asstState(env, me) });
+  }
 
   // Bandeja
   if (path === '/api/contacts') {
@@ -1923,6 +2034,25 @@ export default {
         if (!k || url.searchParams.get('key') !== k) return new Response('no autorizado', { status: 403 });
         const an = ((await env.DB.prepare("SELECT id FROM orders WHERE created_at > ? AND status IN ('rechazado', 'anulado')").bind(now() - 60 * 86400e3).all()).results || []).map((x) => 'o:' + x.id);
         return json({ rows: await ventasRows(env), anulados: an, at: now() });
+      }
+      if (url.pathname === '/export/mejoras') {
+        // Lista de mejoras para el programador (misma clave que la planilla). Con POST se marca una como hecha y se avisa en el chat del asistente.
+        const k = await getSetting(env, 'export_key', '');
+        if (!k || url.searchParams.get('key') !== k) return new Response('no autorizado', { status: 403 });
+        if (req.method === 'POST') {
+          const b = await req.json().catch(() => ({}));
+          const it = await env.DB.prepare('SELECT * FROM improvements WHERE num = ?').bind(Number(b.num) || 0).first();
+          if (!it) return bad('No existe esa mejora', 404);
+          const st = ['pendiente', 'hecha', 'descartada'].includes(b.status) ? b.status : 'hecha';
+          const note = String(b.note || '').slice(0, 600) || null;
+          await env.DB.prepare('UPDATE improvements SET status = ?, done_at = ?, note = COALESCE(?, note) WHERE id = ?').bind(st, st === 'pendiente' ? null : now(), note, it.id).run();
+          if (st === 'hecha' && it.user_id) await env.DB.prepare('INSERT INTO asst_msgs (id, user_id, role, text, ts) VALUES (?, ?, ?, ?, ?)').bind(uid(), it.user_id, 'assistant', '✅ Mejora #' + it.num + ' lista' + (note ? ': ' + note : '.'), now()).run();
+          return json({ ok: true });
+        }
+        const rows = (await env.DB.prepare("SELECT i.num, i.text, i.status, i.created_at, i.note, u.name AS quien FROM improvements i LEFT JOIN users u ON u.id = i.user_id WHERE i.status = 'pendiente' ORDER BY i.num").all()).results || [];
+        const detalles = (await env.DB.prepare("SELECT m.text, m.ts, u.name AS quien FROM asst_msgs m LEFT JOIN users u ON u.id = m.user_id WHERE m.role = 'user' AND m.ts > ? ORDER BY m.ts DESC LIMIT 80").bind(now() - 14 * 86400e3).all()).results || [];
+        const notas = (await env.DB.prepare('SELECT text, created_at FROM asst_notes ORDER BY created_at DESC LIMIT 60').all()).results || [];
+        return json({ pendientes: rows, notas, mensajes_recientes: detalles, at: now() });
       }
       if (url.pathname.startsWith('/api/')) return await api(req, env, ctx, url);
       return new Response(CLIENT_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' } });

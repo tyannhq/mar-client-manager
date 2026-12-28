@@ -172,13 +172,14 @@ function render() {
   const admin = state.me.role === 'admin';
   const links = [['inicio', 'Mi día'], ['bandeja', 'Bandeja'], ['clientas', 'Clientas'], ['pedidos', 'Pedidos'], ['problemas', 'Problemas'], ['retiros', 'Retiros'], ['devoluciones', 'Devoluciones']];
   if (admin) links.push(['equipo', 'Panel del equipo'], ['alertas', 'Alertas'], ['ajustes', 'Ajustes']);
+  links.push(['asistente', '🤖 Asistente']);
   $('#root').innerHTML = `<div class="app"><nav><div class="brand">APIMar</div>
     ${links.map(([k, l]) => `<a href="#${k}" data-v="${k}" class="${state.view === k ? 'on' : ''}">${l}<span id="b-${k}"></span></a>`).join('')}
     <div class="sp"></div><div class="who">${esc(state.me.name)} · ${admin ? 'Administradora' : 'Equipo'}</div><a href="#" id="out">Cerrar sesión</a></nav><main id="main"></main></div>`;
   document.querySelectorAll('nav a[data-v]').forEach((a) => a.onclick = (e) => { e.preventDefault(); state.view = a.dataset.v; location.hash = state.view; render(); });
   $('#out').onclick = async (e) => { e.preventDefault(); await api('/api/logout', {}); state.me = null; renderLogin(); };
   paintBadges();
-  const v = { inicio: viewHome, bandeja: viewInbox, pedidos: viewOrders, problemas: viewCases, retiros: viewPickups, devoluciones: viewRefunds, clientas: viewClients, equipo: viewTeam, alertas: viewAlerts, ajustes: viewSettings }[state.view] || viewHome;
+  const v = { inicio: viewHome, bandeja: viewInbox, pedidos: viewOrders, problemas: viewCases, retiros: viewPickups, devoluciones: viewRefunds, clientas: viewClients, equipo: viewTeam, alertas: viewAlerts, ajustes: viewSettings, asistente: viewAssistant }[state.view] || viewHome;
   if (!admin && ['equipo', 'alertas', 'ajustes'].includes(state.view)) { state.view = 'bandeja'; return render(); }
   v();
 }
@@ -625,6 +626,41 @@ function datosDesdeMensajes(msgs) {
   return out;
 }
 
+
+// ---------- ASISTENTE ----------
+// Chat con el asistente de APIMar: explica cómo usar el sistema, anota mejoras y recuerda lo que le enseñan.
+async function viewAssistant() {
+  let d = await api('/api/assistant'); const admin = state.me.role === 'admin';
+  const ST = { pendiente: ['Pendiente', 'var(--amber)'], hecha: ['Hecha', 'var(--green)'], descartada: ['Descartada', 'var(--mute)'] };
+  const paint = (pending) => {
+    const msgs = d.messages.length ? d.messages.map((m) => `<div class="m ${m.role === 'user' ? 'out' : 'in'}">${esc(m.text)}${m.role === 'user' ? `<div class="meta">${m.imp_id ? '📌 guardado como mejora' : `<a href="#" data-mk="${m.id}" style="color:#fff;text-decoration:underline">Guardar como mejora</a>`}</div>` : ''}</div>`).join('')
+      : `<div class="m in">¡Hola, ${esc(state.me.name)}! Soy el Asistente de APIMar. 🤖\n\nPuedes:\n• Preguntarme cómo se hace algo («¿cómo anulo un pedido?»).\n• Pedirme una mejora o avisarme de algo que no funciona («quiero que en Pedidos se vea el teléfono»). La anoto en la lista.\n• Enseñarme algo («recuerda que los lunes no hay despacho»).</div>`;
+    $('#main').innerHTML = `<h1>🤖 Asistente</h1><div class="cols" style="grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)">
+      <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 130px);padding:0">
+        <div class="msgs" id="am">${msgs}${pending ? `<div class="m out">${esc(pending)}<div class="meta">enviando…</div></div><div class="m in mute">Pensando…</div>` : ''}</div>
+        <div class="compose"><textarea id="at" placeholder="Escribe aquí: una pregunta, una mejora o algo que quieres que recuerde"></textarea><button id="as">Enviar</button></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:14px;overflow:auto;max-height:calc(100vh - 130px)">
+        <div class="card"><h2>📌 Mejoras pedidas<span class="chip">${d.improvements.filter((i) => i.status === 'pendiente').length} pendientes</span></h2>
+          <p class="small mute">Lo que pidas aquí queda en esta lista. El programador la revisa y, cuando una mejora está lista, te aviso en este chat.</p>
+          ${d.improvements.map((i) => `<div class="ord"><div class="row"><b class="grow">#${i.num}</b><span class="chip" style="color:${ST[i.status][1]}">${ST[i.status][0]}</span></div>
+            <div class="small" style="white-space:pre-wrap">${esc(i.text)}</div>${i.note ? `<div class="small" style="color:var(--green)">✅ ${esc(i.note)}</div>` : ''}
+            <div class="small mute">${esc(i.user_name || '')} · ${dt(i.created_at)}</div>
+            ${i.status === 'pendiente' ? `<div class="row" style="gap:6px;margin-top:6px"><button class="ghost" data-is="descartada" data-id="${i.id}">Ya no la quiero</button></div>` : (i.status === 'descartada' ? `<div class="row" style="gap:6px;margin-top:6px"><button class="ghost" data-is="pendiente" data-id="${i.id}">Volver a pedirla</button></div>` : '')}</div>`).join('') || '<div class="empty">Todavía no hay mejoras pedidas</div>'}</div>
+        <div class="card"><h2>🧠 Lo que aprendí</h2><p class="small mute">Empieza tu mensaje con «recuerda que…» y lo guardo aquí.</p>
+          ${d.notes.map((n) => `<div class="row" style="padding:4px 0;border-bottom:1px solid var(--line)"><span class="small grow">${esc(n.text)}</span>${admin ? `<a href="#" class="small" data-nd="${n.id}">borrar</a>` : ''}</div>`).join('') || '<div class="empty">Nada todavía</div>'}</div>
+      </div></div>`;
+    const am = $('#am'); am.scrollTop = am.scrollHeight;
+    const send = async () => { const t = $('#at').value.trim(); if (!t) return; paint(t);
+      try { const r = await api('/api/assistant', { text: t }); d = r.state; paint(); } catch (e) { toast(e.message); paint(); $('#at').value = t; } };
+    $('#as').onclick = send; $('#at').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+    if (!pending) $('#at').focus();
+    document.querySelectorAll('[data-mk]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); const r = await api('/api/assistant/mark/' + a.dataset.mk, {}); d = r.state; paint(); toast('Guardado como mejora'); });
+    document.querySelectorAll('[data-is]').forEach((b) => b.onclick = async () => { const r = await api('/api/improvements/' + b.dataset.id, { status: b.dataset.is }); d = r.state; paint(); });
+    document.querySelectorAll('[data-nd]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); const r = await api('/api/assistant/notes/' + a.dataset.nd + '/delete', {}); d = r.state; paint(); });
+  };
+  paint();
+}
 
 // ---------- DEVOLUCIONES ----------
 const LINKS = { lioren: 'https://www.lioren.cl', Starken: 'https://www.starkenpro.cl', Chilexpress: 'https://www.chilexpress.cl', 'Blue Express': 'https://www.blue.cl', 'Correos de Chile': 'https://www.correos.cl' };
