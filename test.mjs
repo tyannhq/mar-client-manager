@@ -597,3 +597,24 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   db.prepare("INSERT INTO messages (id, contact_id, account_id, direction, text, ts, sent_by, mid) VALUES ('dpc', 'dp1', '17841', 'out', 'Hola linda, te lo guardo 💕', ?, 'app', 'MID-C')").run(t + 3000);
   ok((await call('/api/contacts/dp1?visto=0')).d.messages.length === 1, 'si ya había una copia guardada, el chat la muestra una sola vez');
 }
+// ---- pago doble: Mercado Pago lo confirma y además se anota a mano ----
+{
+  const T = Date.now(), n = (q) => db.prepare(q).get();
+  db.exec('CREATE TABLE IF NOT EXISTS mp_transfers (id TEXT PRIMARY KEY, amount INTEGER, ts INTEGER, payment_id TEXT, status TEXT)');
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at) VALUES ('pd1', '17841', 'pago.doble', ?)").run(T);
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at, updated_at) VALUES ('pdo', 'pd1', '17841', 'RELOJ', 135000, 'pagado', ?, ?)").run(T - 9e7, T);
+  db.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind, ref) VALUES ('man:pd-a', 'pd1', 'pdo', 30000, 'confirmado', ?, 'transferencia', NULL), ('tr:pd-b', 'pd1', 'pdo', 105000, 'confirmado', ?, 'transferencia', '197'), ('man:pd-c', 'pd1', 'pdo', 105000, 'confirmado', ?, 'transferencia', NULL)").run(T - 8e7, T - 2e5, T - 1e5);
+  db.prepare("INSERT INTO mp_transfers VALUES ('mpt:197', 105000, ?, 'tr:pd-b', 'asignada')").run(T);
+  const o = (await call('/api/orders')).d.orders.find((x) => x.id === 'pdo');
+  ok(o.paid_amt === 135000 && n("SELECT status AS s FROM mp_payments WHERE id = 'man:pd-c'").s === 'duplicado' && n("SELECT status AS s FROM mp_payments WHERE id = 'man:pd-a'").s === 'confirmado', 'el pago repetido no se suma y el abono se mantiene: ' + o.paid_amt);
+  ok((await call('/api/contacts/pd1?visto=0')).d.payments.length === 2, 'el chat muestra solo los dos pagos reales');
+  const r = await call('/api/contacts/pd1/payment', { kind: 'transferencia', amount: '105000', total: '135000' });
+  ok(r.s === 409 && n("SELECT COUNT(*) AS c FROM mp_payments WHERE contact_id = 'pd1' AND status = 'confirmado'").c === 2, 'el mismo pago no se puede anotar dos veces: ' + r.d.error);
+  // Dos mitades iguales sí se aceptan
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at) VALUES ('pd2', '17841', 'dos.mitades', ?)").run(T);
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at, updated_at) VALUES ('pdm', 'pd2', '17841', 'BOLSO', 100000, 'no_pagado', ?, ?)").run(T - 9e6, T);
+  db.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind) VALUES ('man:pm-a', 'pd2', 'pdm', 50000, 'confirmado', ?, 'transferencia')").run(T - 7e6);
+  const m1 = await call('/api/contacts/pd2/payment', { kind: 'transferencia', amount: '50000', total: '100000', order_id: 'pdm' });
+  const m2 = await call('/api/contacts/pd2/payment', { kind: 'transferencia', amount: '50000', total: '100000', order_id: 'pdm' });
+  ok(m1.s === 200 && n("SELECT status AS s FROM orders WHERE id = 'pdm'").s === 'pagado' && m2.s === 409, 'la segunda mitad completa el pedido; una tercera vez se rechaza');
+}

@@ -129,10 +129,16 @@ async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (r.status === 401 && !path.includes('login')) { state.me = null; render(); throw new Error('Sesión cerrada'); }
-  if (!r.ok) throw new Error(d.error || 'Error');
+  if (!r.ok) { throw new Error(d.error || 'Error'); }
   return d;
 }
-function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 3200); }
+// Guarda un pago una sola vez: el botón queda apagado mientras se guarda (dos toques seguidos no anotan dos pagos)
+async function guardarPago(btn, cid, datos) {
+  if (btn.disabled) return false; btn.disabled = true;
+  try { await api('/api/contacts/' + encodeURIComponent(cid) + '/payment', datos); return true; }
+  catch (e) { btn.disabled = false; throw e; }
+}
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), Math.max(3200, String(t).length * 65)); }
 function modal(html, onMount) {
   const w = document.createElement('div'); w.className = 'modal'; w.innerHTML = '<div class="card">' + html + '</div>';
   w.addEventListener('click', (e) => { if (e.target === w) w.remove(); });
@@ -489,7 +495,7 @@ function payNewModal(d) {
     const upd = () => { const a = n($('#pa', w).value), t = n($('#pt', w).value); const tot = a + (t === prevDue ? paidBefore : 0); $('#pr', w).innerHTML = a && t ? (tot >= t ? '✅ <b>Queda pagado completo</b>' : '🟡 <b>Abono</b>: después de esto falta ' + money(t - tot)) : ''; };
     $('#pa', w).oninput = upd; $('#pt', w).oninput = upd; upd();
     $('#cx', w).onclick = () => w.remove();
-    $('#ok', w).onclick = async () => { try { await api('/api/contacts/' + encodeURIComponent(d.contact.id) + '/payment', { kind: $('#pk', w).value, amount: $('#pa', w).value, total: $('#pt', w).value, ref: $('#pr2', w).value }); w.remove(); toast('Pago guardado'); openChat(d.contact.id, true); loadList(); } catch (e) { toast(e.message); } };
+    $('#ok', w).onclick = async () => { try { const okP = await guardarPago($('#ok', w), d.contact.id, { kind: $('#pk', w).value, amount: $('#pa', w).value, total: $('#pt', w).value, ref: $('#pr2', w).value }); if (!okP) return; w.remove(); toast('Pago guardado'); openChat(d.contact.id, true); loadList(); } catch (e) { toast(e.message); } };
   });
 }
 // Si mandó sus datos de envío y no hay ficha completa: preguntar si se guarda
@@ -827,8 +833,13 @@ async function viewOrders() {
       <label>Cómo pagó</label><select id="fk"><option value="transferencia">Transferencia</option><option value="mercadopago">Mercado Pago</option><option value="efectivo">Efectivo</option><option value="tarjeta">Tarjeta</option></select><p></p>
       <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Sí, completó su pago</button></div>`, (w) => {
       $('#no', w).onclick = () => w.remove();
-      $('#si', w).onclick = async () => { try { await api('/api/contacts/' + encodeURIComponent(o.contact_id) + '/payment', { kind: $('#fk', w).value, amount: String(falta), total: String(o.total || ''), order_id: o.id, ref: 'Pago completo (marcado en Pedidos)' }); w.remove(); toast('Pago completo: pasó a Pagados'); viewOrders(); } catch (e) { toast(e.message); } };
+      $('#si', w).onclick = async () => { try { const okP = await guardarPago($('#si', w), o.contact_id, { kind: $('#fk', w).value, amount: String(falta), total: String(o.total || ''), order_id: o.id, ref: 'Pago completo (marcado en Pedidos)' }); if (!okP) return; w.remove(); toast('Pago completo: pasó a Pagados'); viewOrders(); } catch (e) { toast(e.message); } };
     }); });
+  document.querySelectorAll('[data-notyet]').forEach((b) => b.onclick = () => toast('Queda en Abonados hasta que pague el resto'));
+  document.querySelectorAll('[data-mkb]').forEach((b) => b.onclick = async () => { const o = byId(b.dataset.mkb);
+    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
+    if (o.boleta !== 'si') await api('/api/orders/' + o.id + '/boleta', { decision: 'si' });
+    await copy(textoLioren(o)); confirmGo('Realizar boleta', 'Copié los datos de la boleta. En Lioren entra a <b>Emitir boleta</b> y toca tu favorito <b>«Rellenar con APIMar»</b> (en EMISOR llena los datos de la clienta; en DETALLE, el producto y el precio). Revisa y emite. Después anota el N° de boleta aquí.' + (localStorage.getItem('bm_ok') ? '' : '<br><br>¿Todavía no tienes el favorito? Está en <b>Ajustes › Lioren</b>.'), LINKS.lioren, viewOrders); });
   document.querySelectorAll('[data-notyet]').forEach((b) => b.onclick = () => toast('Queda en Abonados hasta que pague el resto'));
   document.querySelectorAll('[data-mkb]').forEach((b) => b.onclick = async () => { const o = byId(b.dataset.mkb);
     if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
@@ -848,25 +859,6 @@ async function viewOrders() {
         if (!['Starken', 'Chilexpress'].includes(c)) { toast('Claude hace los preingresos de Starken y Chilexpress. Elige una de esas dos.'); return; }
         try { await api('/api/orders/' + o.id + '/claude-queue', { courier: c }); } catch (e) { toast(e.message); return; }
         w.remove(); toast('🤖 En la cola de Claude (' + c + '). Dile a Claude: «haz los preingresos de la cola».'); viewOrders(); };
-      $('#si', w).onclick = async () => { try { await api('/api/contacts/' + encodeURIComponent(o.contact_id) + '/payment', { kind: $('#fk', w).value, amount: String(falta), total: String(o.total || ''), order_id: o.id, ref: 'Pago completo (marcado en Pedidos)' }); w.remove(); toast('Pago completo: pasó a Pagados'); viewOrders(); } catch (e) { toast(e.message); } };
-    }); });
-  document.querySelectorAll('[data-notyet]').forEach((b) => b.onclick = () => toast('Queda en Abonados hasta que pague el resto'));
-  document.querySelectorAll('[data-mkb]').forEach((b) => b.onclick = async () => { const o = byId(b.dataset.mkb);
-    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
-    if (o.boleta !== 'si') await api('/api/orders/' + o.id + '/boleta', { decision: 'si' });
-    await copy(textoLioren(o)); confirmGo('Realizar boleta', 'Copié los datos de la boleta. En Lioren entra a <b>Emitir boleta</b> y toca tu favorito <b>«Rellenar con APIMar»</b> (en EMISOR llena los datos de la clienta; en DETALLE, el producto y el precio). Revisa y emite. Después anota el N° de boleta aquí.' + (localStorage.getItem('bm_ok') ? '' : '<br><br>¿Todavía no tienes el favorito? Está en <b>Ajustes › Lioren</b>.'), LINKS.lioren, viewOrders); });
-  document.querySelectorAll('[data-pre]').forEach((b) => b.onclick = () => { const o = byId(b.dataset.pre);
-    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
-    const CO = ['Blue Express', 'Chilexpress', 'Starken', 'Correos de Chile'];
-    modal(`<h2>Realizar preingreso</h2><p class="small mute">${esc(o.username ? '@' + o.username : (o.name || ''))} · ${esc(o.items || '')}</p><label>¿Por cuál empresa se envía?</label>
-      ${CO.map((c, i) => `<label style="display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0"><input type="radio" name="co" value="${c}" ${o.courier === c || (!o.courier && i === 0) ? 'checked' : ''} style="width:auto"> ${c}</label>`).join('')}
-      <p class="small mute">Al continuar copio los datos de envío y abro la página de la empresa para pegarlos.</p>
-      <button id="cl" style="width:100%;margin-bottom:8px">🤖 Que lo haga Claude (Starken o Chilexpress)</button>
-      <p class="small mute" style="margin-top:0">Queda en la cola de Claude. Cuando quieras, dile a Claude: «haz los preingresos de la cola».</p>
-      <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Lo hago yo: copiar datos y abrir</button></div>`, (w) => {
-      $('#no', w).onclick = () => w.remove();
-      $('#cl', w).onclick = async () => { const c = $('input[name=co]:checked', w).value; await copy(textoClaude(o, c)); await api('/api/orders/' + o.id + '/courier', { courier: c }); w.remove();
-        modal(`<h2>✅ Pedido copiado para Claude</h2><ol style="padding-left:18px;line-height:1.7"><li>Abre el <b>Claude de tu computador</b> (el que maneja Chrome).</li><li><b>Pega</b> el mensaje (Cmd + V) y envíalo.</li><li>Claude abre <b>${esc(c)}</b>; tú inicias sesión con tu usuario.</li><li>Revisa el resumen antes de confirmar.</li><li>Al terminar, vuelve aquí y toca <b>«Marcar preingresado»</b>.</li></ol><div class="row"><button class="sec grow" id="again">Copiar de nuevo</button><button class="grow" id="okc">Listo</button></div>`, (w2) => { $('#okc', w2).onclick = () => { w2.remove(); viewOrders(); }; $('#again', w2).onclick = async () => { await copy(textoClaude(o, c)); toast('Copiado de nuevo'); }; }); };
       $('#si', w).onclick = async () => { const c = $('input[name=co]:checked', w).value; await copy(textoEnvio(o, c)); await api('/api/orders/' + o.id + '/courier', { courier: c }); window.open(LINKS[c], '_blank', 'noopener'); w.remove(); toast('Datos copiados: pégalos en ' + c + '. Cuando termines, toca «Marcar preingresado».'); viewOrders(); };
     }); });
   document.querySelectorAll('[data-unq]').forEach((b) => b.onclick = async (e) => { e.preventDefault(); await api('/api/orders/' + b.dataset.unq + '/claude-queue', { undo: true }); viewOrders(); });

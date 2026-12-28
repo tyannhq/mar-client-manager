@@ -907,6 +907,16 @@ async function asstState(env, me) {
 // ---------- un pago mueve su pedido ----------
 // Une el pago con el pedido de la clienta (si no lo tenía) y actualiza el estado:
 // pagó todo → «pagado»; abonó → «no pagado» (con saldo pendiente), así aparece en la pestaña Pedidos.
+// Un mismo pago puede quedar dos veces: Mercado Pago lo confirma solo y además alguien lo anota a mano.
+// Se marca 'duplicado' (no se borra) el anotado a mano SOLO si: misma clienta, mismo monto, menos de 24 h entre ambos,
+// el otro está verificado en Mercado Pago, y sin él el pedido igual queda pagado completo (o sea, sobraba).
+async function quitarPagosDobles(env) {
+  const ms = ((await env.DB.prepare("SELECT m.id, m.amount, o.id AS oid, o.total, (SELECT v.id FROM mp_payments v WHERE v.contact_id = m.contact_id AND v.id <> m.id AND v.kind = 'transferencia' AND v.status = 'confirmado' AND v.amount = m.amount AND v.order_id = m.order_id AND ABS(v.ts - m.ts) < 86400000 AND EXISTS (SELECT 1 FROM mp_transfers t WHERE t.payment_id = v.id AND t.status = 'asignada') LIMIT 1) AS vid FROM mp_payments m JOIN orders o ON o.id = m.order_id WHERE m.id LIKE 'man:%' AND m.kind = 'transferencia' AND m.status = 'confirmado' AND (m.ref IS NULL OR m.ref LIKE 'Pago completo%') AND m.ts > ?").bind(now() - 60 * 86400e3).all()).results || []).filter((m) => m.vid && m.total);
+  for (const m of ms) {
+    const s = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM mp_payments WHERE order_id = ? AND status IN ('aprobado', 'confirmado')").bind(m.oid).first();
+    if (s.s - m.amount >= m.total) await env.DB.prepare("UPDATE mp_payments SET status = 'duplicado' WHERE id = ?").bind(m.id).run();
+  }
+}
 async function linkPayment(env, paymentId) {
   const p = await env.DB.prepare('SELECT * FROM mp_payments WHERE id = ?').bind(paymentId).first();
   if (!p || !p.contact_id || !['aprobado', 'confirmado'].includes(p.status)) return;
@@ -1045,6 +1055,7 @@ async function exportKey(env) {
 }
 function cl(ts) { return new Date(ts).toLocaleString('es-CL', { timeZone: 'America/Santiago', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).replace(',', ''); }
 async function ventasRows(env) {
+  try { await quitarPagosDobles(env); } catch (e) { /* todavía no hay transferencias verificadas */ }
   const since = now() - 60 * 86400e3;
   const KN = { mercadopago: 'MP LINK', transferencia: 'TRANSFERENCIA', efectivo: 'EFECTIVO', tarjeta: 'TARJETA' };
   const ACC = { fashionstorevr: 'FASHION STORE VR', fashionistbymar: 'FASHIONIST BY MAR' };
@@ -1416,7 +1427,7 @@ async function api(req, env, ctx, url) {
     else if (['pregunta', 'compra', 'pago', 'problema'].includes(filter)) where += ' AND c.tag = \'' + filter + '\'';
     // La misma clienta (mismo usuario de Instagram) puede tener chat con las dos cuentas de la tienda
     const twin = "FROM contacts c2 LEFT JOIN accounts a2 ON a2.id = c2.account_id WHERE c.username IS NOT NULL AND c.username <> '' AND LOWER(c2.username) = LOWER(c.username) AND c2.account_id <> c.account_id ORDER BY c2.last_msg_at DESC LIMIT 1";
-    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at, (SELECT p.kind || char(124) || p.status || char(124) || COALESCE(p.amount, 0) || char(124) || COALESCE(p.total_due, 0) FROM mp_payments p WHERE p.contact_id = c.id AND p.ts > ' + (now() - 14 * 86400e3) + ' ORDER BY p.ts DESC LIMIT 1) AS last_pay FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(...(accF ? [q, q, accF.toLowerCase()] : [q, q])).all();
+    const rows = await env.DB.prepare('SELECT c.*, a.username AS account_username, (SELECT a2.username ' + twin + ') AS other_account, (SELECT c2.last_msg_at ' + twin + ') AS other_last_msg_at, (SELECT p.kind || char(124) || p.status || char(124) || COALESCE(p.amount, 0) || char(124) || COALESCE(p.total_due, 0) FROM mp_payments p WHERE p.contact_id = c.id AND p.status <> \'duplicado\' AND p.ts > ' + (now() - 14 * 86400e3) + ' ORDER BY p.ts DESC LIMIT 1) AS last_pay FROM contacts c LEFT JOIN accounts a ON a.id = c.account_id WHERE ' + where + ' ORDER BY c.last_msg_at DESC LIMIT 200').bind(...(accF ? [q, q, accF.toLowerCase()] : [q, q])).all();
     return json({ contacts: (rows.results || []).map((c) => Object.assign(c, { waiting_since: pendOf(c) })) });
   }
   const mContact = path.match(/^\/api\/contacts\/([^/]+)$/);
@@ -1433,7 +1444,7 @@ async function api(req, env, ctx, url) {
     const orders = await env.DB.prepare('SELECT o.*, a.username AS account_username FROM orders o LEFT JOIN contacts k ON k.id = o.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE o.contact_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY o.created_at DESC').bind(...ids).all();
     const cs = await env.DB.prepare("SELECT * FROM cases WHERE contact_id = ? AND status = 'abierto'").bind(c.id).first();
     const ficha = c.username ? await env.DB.prepare('SELECT * FROM clients WHERE ukey = ?').bind(c.username.toLowerCase()).first() : null;
-    const pays = (await env.DB.prepare('SELECT p.*, a.username AS account_username FROM mp_payments p LEFT JOIN contacts k ON k.id = p.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE p.contact_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY p.ts DESC LIMIT 20').bind(...ids).all()).results || [];
+    const pays = (await env.DB.prepare('SELECT p.*, a.username AS account_username FROM mp_payments p LEFT JOIN contacts k ON k.id = p.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE p.status <> \'duplicado\' AND p.contact_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY p.ts DESC LIMIT 20').bind(...ids).all()).results || [];
     // Si igual quedó la copia de Instagram junto al mensaje enviado desde APIMar, se muestra una sola vez
     const lista = (msgs.results || []).reverse();
     const propios = lista.filter((x) => x.direction === 'out' && x.sent_by !== 'app');
@@ -1504,6 +1515,23 @@ async function api(req, env, ctx, url) {
     const num = (v) => (v ? Math.round(Number(String(v).replace(/[^0-9]/g, ''))) || null : null);
     const amount = num(body.amount); if (!amount) return bad('Escribe cuánto pagó');
     const kind = ['transferencia', 'mercadopago', 'efectivo', 'tarjeta'].includes(body.kind) ? body.kind : 'transferencia';
+    // Cada pago se anota UNA sola vez (pedido de Mar). Se rechaza si el pedido ya está pagado, o si en las últimas 24 h ya hay uno igual
+    // y anotarlo de nuevo pasaría el total. Sí se acepta: la segunda mitad de una compra en dos partes iguales, o el pago de OTRO pedido.
+    if (body.order_id) {
+      const op = await env.DB.prepare("SELECT status FROM orders WHERE id = ? AND contact_id = ?").bind(String(body.order_id), c.id).first();
+      if (op && op.status === 'pagado') return bad('Este pedido ya está pagado completo: el pago no se anotó de nuevo.', 409);
+    }
+    const ya = await env.DB.prepare("SELECT ts, order_id FROM mp_payments WHERE contact_id = ? AND amount = ? AND status IN ('aprobado', 'confirmado') AND ts > ? ORDER BY ts DESC LIMIT 1").bind(c.id, amount, now() - 86400e3).first();
+    if (ya) {
+      const act = await env.DB.prepare("SELECT id, total FROM orders WHERE contact_id = ? AND status IN ('ofrecido', 'no_pagado', 'por_revisar') AND (? IS NULL OR id = ?) ORDER BY created_at DESC LIMIT 1").bind(c.id, body.order_id || null, body.order_id || null).first();
+      let libre = false;
+      if (act && ya.order_id && act.id !== ya.order_id) libre = true;
+      else if (act && act.total && now() - ya.ts > 10 * 60e3) {
+        const sp = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM mp_payments WHERE order_id = ? AND status IN ('aprobado', 'confirmado')").bind(act.id).first();
+        libre = sp.s + amount <= act.total;
+      }
+      if (!libre) return bad('Este pago ya está registrado: ' + fmtMoney(amount) + ' el ' + cl(ya.ts) + '. No se anotó de nuevo. Si es por otra compra, registra primero esa compra.', 409);
+    }
     const manId = 'man:' + uid();
     const ordId = body.order_id ? ((await env.DB.prepare('SELECT id FROM orders WHERE id = ? AND contact_id = ?').bind(String(body.order_id), c.id).first()) || {}).id || null : null;
     await env.DB.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind, ref, total_due) VALUES (?, ?, ?, ?, 'confirmado', ?, ?, ?, ?)")
@@ -1617,6 +1645,7 @@ async function api(req, env, ctx, url) {
       const loose = ((await env.DB.prepare("SELECT p.id FROM mp_payments p LEFT JOIN orders o ON o.id = p.order_id WHERE p.status IN ('aprobado', 'confirmado') AND p.ts > ? AND (p.order_id IS NULL OR o.id IS NULL OR o.status IN ('anulado', 'rechazado', 'ofrecido', 'por_revisar')) LIMIT 50").bind(now() - 60 * 86400e3).all()).results) || [];
       for (const x of loose) await linkPayment(env, x.id);
     } catch (e) { console.log('unir pagos', e && e.message); }
+    try { await quitarPagosDobles(env); } catch (e) { /* todavía no hay transferencias verificadas */ }
     const rows = await env.DB.prepare("SELECT o.*, c.username, c.name, c.platform AS c_platform, c.phone AS c_phone, c.id AS c_id, a.username AS account_username, u.name AS created_by_name, r.name AS reviewed_by_name, f.id AS f_id, f.nombre AS f_nombre, f.rut AS f_rut, f.telefono AS f_telefono, f.direccion AS f_direccion, f.comuna AS f_comuna, (SELECT COALESCE(SUM(p.amount), 0) FROM mp_payments p WHERE p.order_id = o.id AND p.status IN ('aprobado', 'confirmado')) AS paid_amt, f.mail AS f_mail, f.obs AS f_obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = o.account_id LEFT JOIN users u ON u.id = o.created_by LEFT JOIN users r ON r.id = o.reviewed_by LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status IN ('no_pagado','por_revisar','pagado') ORDER BY o.updated_at DESC LIMIT 300").all();
     return json({ orders: rows.results || [] });
   }
