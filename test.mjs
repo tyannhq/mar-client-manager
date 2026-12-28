@@ -559,3 +559,17 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const al = (await call('/api/alerts')).d.alerts;
   ok(al.find((x) => x.id === 'al-c1').contact_id === 'alc1' && !al.find((x) => x.id === 'al-c2').contact_id, 'la alerta encuentra el chat de la clienta por su @usuario');
 }
+// ---- fotos, audios y videos de los mensajes ----
+{
+  db.prepare("INSERT INTO messages (id, contact_id, account_id, direction, text, ts, mid) VALUES ('md1', 'alc1', '17841', 'in', '[foto o archivo]', ?, 'MID-FOTO'), ('md2', 'alc1', '17841', 'in', '[audio]', ?, 'MID-AUDIO'), ('md3', 'alc1', '17841', 'in', '[foto o archivo]', ?, 'MID-NADA')").run(Date.now(), Date.now(), Date.now());
+  const old = globalThis.fetch;
+  globalThis.fetch = async (u, o) => { const s = String(u);
+    if (s.includes('/MID-FOTO')) return new Response(JSON.stringify({ id: 'MID-FOTO', attachments: { data: [{ id: '1', image_data: { url: 'https://cdn.x/foto.jpg' } }] } }));
+    if (s.includes('/MID-AUDIO')) return new Response(JSON.stringify({ id: 'MID-AUDIO', attachments: { data: [{ id: '2', file_url: 'https://cdn.x/voz.mp4', mime_type: 'audio/mp4' }] } }));
+    if (s.includes('/MID-NADA')) return new Response(JSON.stringify({ id: 'MID-NADA' }));
+    return old(u, o); };
+  const a = (await call('/api/messages/md1/media')).d, b = (await call('/api/messages/md2/media')).d, c = (await call('/api/messages/md3/media')).d;
+  globalThis.fetch = old;
+  ok(a.ok && a.att.type === 'image' && a.att.url === 'https://cdn.x/foto.jpg' && b.ok && b.att.type === 'audio' && !c.ok, 'se trae la foto y el audio de un mensaje desde Instagram');
+  ok(JSON.parse(db.prepare("SELECT attachment FROM messages WHERE id = 'md1'").get().attachment).url === 'https://cdn.x/foto.jpg', 'y queda guardado para la próxima vez');
+}

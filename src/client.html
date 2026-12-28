@@ -354,7 +354,7 @@ function renderChat(id, d, force) {
       ? `<div class="wsp-reply"><a class="btn-ig" href="https://ig.me/m/${esc(c.username || '')}" target="_blank" rel="noopener">Responder en Instagram</a><span class="small mute">Pasaron más de 7 días desde su último mensaje (${esc(ago(c.last_in_at))}). Instagram no deja responder desde el sistema después de 7 días: respóndele en la app de Instagram, entrando como ${esc(acct(c.account_username))}. Cuando vuelva a escribir, se puede responder aquí otra vez.</span></div>`
       : '<div class="compose"><textarea id="txt" placeholder="Escribe tu respuesta… (Enter envía, Shift+Enter nueva línea)"></textarea><button id="send">Enviar</button></div>'}`;
   if ($('#txt')) $('#txt').value = draft;
-  const ms = $('#msgs'); ms.scrollTop = ms.scrollHeight;
+  const ms = $('#msgs'); ms.scrollTop = ms.scrollHeight; watchMedia(ms);
   const send = async () => {
     const t = $('#txt').value.trim(); if (!t) return;
     // El mensaje aparece de inmediato; se confirma cuando Instagram responde
@@ -407,8 +407,35 @@ function renderChat(id, d, force) {
   };
   renderSide(d);
 }
+// Foto, GIF, video, audio o archivo de un mensaje
+function mediaHtml(a, id) {
+  const one = (x) => {
+    if (!x || !x.url) return '';
+    const u = esc(x.url); const r = id ? ` data-media="${esc(id)}"` : '';
+    if (x.type === 'image' || x.type === 'animated_image' || x.type === 'story_mention' || x.type === 'story') return `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" alt="foto"${r}></a>`;
+    if (x.type === 'video' || x.type === 'ig_reel' || x.type === 'reel') return `<video src="${u}" controls playsinline preload="metadata" style="max-width:240px;border-radius:8px;display:block"${r}></video>`;
+    if (x.type === 'audio') return `<audio src="${u}" controls preload="metadata" style="max-width:240px;display:block"${r}></audio>`;
+    return `<a href="${u}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">📎 ${x.type === 'share' ? 'Ver publicación compartida' : 'Abrir archivo' + (x.name ? ' (' + esc(x.name) + ')' : '')}</a>`;
+  };
+  return (a && a.all && a.all.length ? a.all : [a]).map(one).join('');
+}
+async function loadMedia(el, refresh) {
+  const id = el.dataset.lazy || el.dataset.media; if (!id || el.dataset.busy) return; el.dataset.busy = '1';
+  const fail = (t) => { const s2 = document.createElement('span'); s2.className = 'small'; s2.style.opacity = '.8'; s2.textContent = t; el.replaceWith(s2); };
+  try {
+    const r = await api('/api/messages/' + encodeURIComponent(id) + '/media' + (refresh ? '?refresh=1' : ''));
+    if (r.ok && r.att && r.att.url) { const t = document.createElement('span'); t.innerHTML = mediaHtml(r.att, refresh ? '' : id); (el.closest('a') || el).replaceWith(...t.childNodes); }
+    else fail(r.why === 'vacio' ? '📎 Instagram ya no entrega este archivo (míralo en la app de Instagram)' : '📎 No se pudo traer este archivo (míralo en la app de Instagram)');
+  } catch (e) { fail('📎 No se pudo traer este archivo'); }
+}
+// Si el enlace de Meta venció, se pide uno nuevo una vez
+document.addEventListener('error', (e) => { const el = e.target; if (el && el.dataset && el.dataset.media && !el.dataset.busy) loadMedia(el, true); }, true);
+const lazyObs = window.IntersectionObserver ? new IntersectionObserver((es) => es.forEach((x) => { if (x.isIntersecting) { lazyObs.unobserve(x.target); loadMedia(x.target); } })) : null;
+function watchMedia(root) { (root || document).querySelectorAll('[data-lazy]').forEach((el) => { if (lazyObs) lazyObs.observe(el); else loadMedia(el); }); }
 function msgHtml(m, wa) {
-  let att = ''; try { const a = m.attachment ? JSON.parse(m.attachment) : null; if (a && a.type === 'image' && a.url) att = `<img src="${esc(a.url)}" alt="foto">`; } catch (e) {}
+  let att = ''; try { const a = m.attachment ? JSON.parse(m.attachment) : null; if (a && a.url) att = mediaHtml(a, m.id); } catch (e) {}
+  // Mensaje traído sin su archivo («[foto o archivo]», «[audio]»…): se va a buscar cuando queda a la vista
+  if (!att && !wa && m.id && m.mid && /^\[[^\]]*\]$/.test(m.text || '')) att = `<span data-lazy="${esc(m.id)}" class="small" style="opacity:.8">📎 Cargando foto o archivo…</span>`;
   const by = m.direction === 'out' ? (m.sent_by === 'auto' ? 'Automático' : m.sent_by === 'app' ? (wa ? 'Desde WhatsApp' : 'Desde la app de Instagram') : (m.user_name || '')) : '';
   return `<div class="m ${m.direction} ${m.sent_by === 'auto' ? 'auto' : ''}">${att}${esc(att && /^\[/.test(m.text) ? '' : m.text)}<div class="meta">${hm(m.ts)}${by ? ' · ' + esc(by) : ''}${m.response_secs != null ? ' · respondió en ' + dur(m.response_secs) : ''}</div></div>`;
 }
@@ -956,8 +983,7 @@ async function viewAlerts() {
       try {
         const c = await api('/api/contacts/' + encodeURIComponent(a.contact_id) + '?visto=0');
         who = c.contact.username ? '@' + c.contact.username : (c.contact.name || '');
-        conv = c.messages.slice(-40).map((m) => { let img = ''; try { const at = m.attachment ? JSON.parse(m.attachment) : null; if (at && at.url && at.type === 'image') img = `<img src="${esc(at.url)}">`; } catch (e) {}
-          return `<div class="m ${m.direction === 'in' ? 'in' : 'out'}${m.sent_by === 'auto' ? ' auto' : ''}">${img}${esc(m.text || '')}<div class="meta">${dt(m.ts)}</div></div>`; }).join('') || '<div class="empty">Sin mensajes</div>';
+        conv = c.messages.slice(-40).map((m) => msgHtml(m)).join('') || '<div class="empty">Sin mensajes</div>';
       } catch (e) { conv = '<div class="empty">No se pudo cargar la conversación.</div>'; }
     }
     modal(`<h2>${icon[a.kind] || '•'} ${esc(a.text)}</h2>${who ? `<p class="small mute">Conversación con ${esc(who)}</p>` : ''}
@@ -965,7 +991,7 @@ async function viewAlerts() {
       <p style="margin:14px 0 8px"><b>¿Este caso ya está resuelto?</b></p>
       <div class="row" style="flex-wrap:wrap;gap:8px"><button id="alsi" style="background:var(--green)">✓ Sí, resuelto</button><button class="sec" id="alno">No, dejar pendiente</button><span class="grow"></span>${a.contact_id ? '<button class="ghost" id="alchat">Abrir chat para responder</button>' : (NOMBRE[sec] ? `<button class="ghost" id="algo">Ir a ${NOMBRE[sec]}</button>` : '')}</div>`, (m) => {
       m.querySelector('.card').style.cssText += ';width:680px;max-width:96vw';
-      const cv = m.querySelector('#alconv'); cv.scrollTop = cv.scrollHeight;
+      const cv = m.querySelector('#alconv'); cv.scrollTop = cv.scrollHeight; watchMedia(cv);
       m.querySelector('#alsi').onclick = async () => { await done(a.id); m.remove(); viewAlerts(); };
       m.querySelector('#alno').onclick = () => m.remove();
       if (m.querySelector('#alchat')) m.querySelector('#alchat').onclick = () => { m.remove(); go('bandeja:' + a.contact_id); };

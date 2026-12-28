@@ -1426,6 +1426,36 @@ async function api(req, env, ctx, url) {
     const pays = (await env.DB.prepare('SELECT p.*, a.username AS account_username FROM mp_payments p LEFT JOIN contacts k ON k.id = p.contact_id LEFT JOIN accounts a ON a.id = k.account_id WHERE p.contact_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY p.ts DESC LIMIT 20').bind(...ids).all()).results || [];
     return json({ contact: c, messages: (msgs.results || []).reverse(), orders: orders.results || [], openCase: cs || null, ficha: ficha || null, twins, payments: pays });
   }
+  // Foto, video, audio o archivo de un mensaje: se le pide a Instagram en el momento (los enlaces de Meta vencen) y se guarda
+  const mMedia = path.match(/^\/api\/messages\/([^/]+)\/media$/);
+  if (mMedia && method === 'GET') {
+    const m = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(mMedia[1]).first();
+    if (!m) return bad('No existe', 404);
+    let cur = null; try { cur = m.attachment ? JSON.parse(m.attachment) : null; } catch (e) { cur = null; }
+    if (cur && cur.url && url.searchParams.get('refresh') !== '1') return json({ ok: true, att: cur });
+    if (!m.mid) return json({ ok: false, att: cur, why: 'sin_id' });
+    const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(m.account_id).first();
+    if (!acc) return json({ ok: false, att: cur, why: 'sin_cuenta' });
+    let token = acc.token;
+    if (acc.page_id) { try { const pg = await igFetch('/' + acc.page_id + '?fields=access_token', acc.token); token = pg.access_token || acc.token; } catch (e) { /* por la cuenta */ } }
+    let g = null, err = '';
+    for (const f of ['attachments{id,image_data,video_data,file_url,mime_type,name},shares{link},story', 'attachments,shares', 'attachments']) {
+      try { g = await igFetch('/' + encodeURIComponent(m.mid) + '?fields=id,' + f, token); break; } catch (e) { err = shortErr(e); }
+    }
+    if (!g) return json({ ok: false, att: cur, why: err });
+    const all = [];
+    for (const a of ((g.attachments && g.attachments.data) || [])) {
+      if (a.image_data && (a.image_data.url || a.image_data.preview_url)) all.push({ type: 'image', url: a.image_data.url || a.image_data.preview_url });
+      else if (a.video_data && a.video_data.url) all.push({ type: /audio/i.test(a.mime_type || '') ? 'audio' : 'video', url: a.video_data.url });
+      else if (a.file_url) all.push({ type: /audio/i.test(a.mime_type || '') ? 'audio' : /video/i.test(a.mime_type || '') ? 'video' : /image/i.test(a.mime_type || '') ? 'image' : 'file', url: a.file_url, name: a.name || '' });
+    }
+    for (const sh of ((g.shares && g.shares.data) || [])) if (sh.link) all.push({ type: 'share', url: sh.link });
+    const st = g.story && (g.story.mention || g.story.reply_to); if (st && st.link) all.push({ type: 'story', url: st.link });
+    if (!all.length) return json({ ok: false, att: cur, why: 'vacio' });
+    const att = { type: all[0].type, url: all[0].url, all };
+    await env.DB.prepare('UPDATE messages SET attachment = ? WHERE id = ?').bind(JSON.stringify(att), m.id).run();
+    return json({ ok: true, att });
+  }
   const mSend = path.match(/^\/api\/contacts\/([^/]+)\/send$/);
   if (mSend && method === 'POST') {
     const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(mSend[1]).first();
