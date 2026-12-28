@@ -852,6 +852,9 @@ async function viewOrders() {
       $('#si', w).onclick = async () => { const c = $('input[name=co]:checked', w).value; await copy(textoEnvio(o, c)); await api('/api/orders/' + o.id + '/courier', { courier: c }); window.open(LINKS[c], '_blank', 'noopener'); w.remove(); toast('Datos copiados: pégalos en ' + c + '. Cuando termines, toca «Marcar preingresado».'); viewOrders(); };
     }); });
   document.querySelectorAll('[data-unq]').forEach((b) => b.onclick = async (e) => { e.preventDefault(); await api('/api/orders/' + b.dataset.unq + '/claude-queue', { undo: true }); viewOrders(); });
+  document.querySelectorAll('[data-urec]').forEach((b) => b.onclick = () => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+    inp.onchange = async () => { const f = inp.files[0]; if (!f) return; try { const img = await fotoLiviana(f); await api('/api/orders/' + b.dataset.urec + '/receipt', { image: img }); toast('Foto guardada'); viewOrders(); } catch (e) { toast(e.message); } }; inp.click(); });
+  document.querySelectorAll('[data-srec]').forEach((b) => b.onclick = async () => { b.disabled = true; try { await api('/api/orders/' + b.dataset.srec + '/send-receipt', {}); toast('📸 Comprobante enviado a la clienta'); viewOrders(); } catch (e) { toast(e.message); b.disabled = false; } });
   document.querySelectorAll('[data-sh]').forEach((b) => b.onclick = async () => { await api('/api/orders/' + b.dataset.sh + '/shipped', { undo: !!b.dataset.undo }); viewOrders(); });
   document.querySelectorAll('[data-a]').forEach((b) => b.onclick = async () => {
     let note = '';
@@ -859,6 +862,7 @@ async function viewOrders() {
     try { await api('/api/orders/' + b.dataset.id + '/' + b.dataset.a, { note }); viewOrders(); } catch (e) { toast(e.message); }
   });
 }
+function fotoLiviana(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onerror = () => rej(new Error('No se pudo leer la foto')); r.onload = () => { const im = new Image(); im.onerror = () => rej(new Error('La foto no es válida')); im.onload = () => { const k = Math.min(1, 1400 / Math.max(im.width, im.height)); const cv = document.createElement('canvas'); cv.width = Math.round(im.width * k); cv.height = Math.round(im.height * k); cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); res(cv.toDataURL('image/jpeg', 0.82)); }; im.src = r.result; }; r.readAsDataURL(file); }); }
 function fichaDe(o) { return o && o.f_id ? { nombre: o.f_nombre, rut: o.f_rut, telefono: o.f_telefono, direccion: o.f_direccion, comuna: o.f_comuna, mail: o.f_mail, obs: o.f_obs } : null; }
 function pagado(o) { return o.pay_method === 'tarjeta' ? Math.round(o.total * 1.05) : o.total; }
 const LIOREN_BM = __LIOREN_BM__;
@@ -890,6 +894,15 @@ function preHtml(o) {
   if (o.courier) h += `<div class="small mute">Envío por ${esc(o.courier)}</div>`;
   if (o.claude_queue && !o.shipped_at) h += `<div class="small" style="color:#6b4bd6;font-weight:700;margin-top:6px">🤖 En la cola de Claude · ${esc(o.courier || '')} <a href="#" data-unq="${o.id}">quitar</a></div>`;
   if (o.shipped_at) h += `<div class="small" style="color:var(--green);font-weight:700">Preingresado ${dt(o.shipped_at)}${o.tracking ? ' · N° ' + esc(o.tracking) : ''}</div>`;
+  if (o.shipped_at) {
+    const wa = o.c_platform === 'whatsapp' || String(o.c_id || '').startsWith('wa:');
+    const img = o.receipt_id ? '/media/' + o.receipt_id + '.jpg' : '';
+    h += `<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center">${img ? `<a href="${img}" target="_blank"><img src="${img}" style="width:44px;height:44px;object-fit:cover;border-radius:8px;border:1px solid var(--line)"></a>` : ''}
+      ${img ? (wa ? `<a class="btn-wsp" href="${img}" download="comprobante.jpg">Descargar comprobante</a><a class="btn-wsp" href="https://wa.me/${esc(String(o.c_phone || o.c_id || '').replace(/\D/g, ''))}" target="_blank" rel="noopener">Responder por WhatsApp</a>`
+        : `<button class="${o.receipt_sent_at ? 'sec' : 'green'}" data-srec="${o.id}">📸 ${o.receipt_sent_at ? 'Reenviar' : 'Enviar'} foto del comprobante</button>`) : ''}
+      <button class="ghost" data-urec="${o.id}">${img ? 'Cambiar foto' : '📷 Subir foto del comprobante'}</button></div>
+      ${o.receipt_sent_at ? `<div class="small" style="color:var(--green)">Comprobante enviado ${dt(o.receipt_sent_at)}</div>` : ''}`;
+  }
   return h;
 }
 function prompt2() { const v = window.prompt('¿Dónde viste el pago? (ej: Mercado Pago, BancoEstado, Tarjeta)', 'Transferencia revisada'); return v; }

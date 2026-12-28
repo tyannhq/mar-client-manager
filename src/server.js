@@ -118,6 +118,9 @@ const SCHEMA = [
 ];
 
 const MIGRATIONS = [
+  'ALTER TABLE orders ADD COLUMN receipt_id TEXT',
+  'ALTER TABLE orders ADD COLUMN receipt_sent_at INTEGER',
+  'CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, mime TEXT, data TEXT, order_id TEXT, created_at INTEGER)',
   'ALTER TABLE orders ADD COLUMN claude_queue INTEGER',
   'ALTER TABLE orders ADD COLUMN tracking TEXT',
   'ALTER TABLE contacts ADD COLUMN slow_alerted INTEGER',
@@ -1605,7 +1608,7 @@ async function api(req, env, ctx, url) {
       const loose = ((await env.DB.prepare("SELECT p.id FROM mp_payments p LEFT JOIN orders o ON o.id = p.order_id WHERE p.status IN ('aprobado', 'confirmado') AND p.ts > ? AND (p.order_id IS NULL OR o.id IS NULL OR o.status IN ('anulado', 'rechazado', 'ofrecido', 'por_revisar')) LIMIT 50").bind(now() - 60 * 86400e3).all()).results) || [];
       for (const x of loose) await linkPayment(env, x.id);
     } catch (e) { console.log('unir pagos', e && e.message); }
-    const rows = await env.DB.prepare("SELECT o.*, c.username, c.name, a.username AS account_username, u.name AS created_by_name, r.name AS reviewed_by_name, f.id AS f_id, f.nombre AS f_nombre, f.rut AS f_rut, f.telefono AS f_telefono, f.direccion AS f_direccion, f.comuna AS f_comuna, (SELECT COALESCE(SUM(p.amount), 0) FROM mp_payments p WHERE p.order_id = o.id AND p.status IN ('aprobado', 'confirmado')) AS paid_amt, f.mail AS f_mail, f.obs AS f_obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = o.account_id LEFT JOIN users u ON u.id = o.created_by LEFT JOIN users r ON r.id = o.reviewed_by LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status IN ('no_pagado','por_revisar','pagado') ORDER BY o.updated_at DESC LIMIT 300").all();
+    const rows = await env.DB.prepare("SELECT o.*, c.username, c.name, c.platform AS c_platform, c.phone AS c_phone, c.id AS c_id, a.username AS account_username, u.name AS created_by_name, r.name AS reviewed_by_name, f.id AS f_id, f.nombre AS f_nombre, f.rut AS f_rut, f.telefono AS f_telefono, f.direccion AS f_direccion, f.comuna AS f_comuna, (SELECT COALESCE(SUM(p.amount), 0) FROM mp_payments p WHERE p.order_id = o.id AND p.status IN ('aprobado', 'confirmado')) AS paid_amt, f.mail AS f_mail, f.obs AS f_obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = o.account_id LEFT JOIN users u ON u.id = o.created_by LEFT JOIN users r ON r.id = o.reviewed_by LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status IN ('no_pagado','por_revisar','pagado') ORDER BY o.updated_at DESC LIMIT 300").all();
     return json({ orders: rows.results || [] });
   }
   // Anular un pedido (repetido o registrado por error): sale de la planilla
@@ -1792,6 +1795,36 @@ async function api(req, env, ctx, url) {
     }
     return json({ ok: true });
   }
+  // Comprobante del envío (foto) y envío a la clienta por Instagram
+  const mRc = path.match(/^\/api\/orders\/([^/]+)\/(receipt|send-receipt)$/);
+  if (mRc && method === 'POST') {
+    const o = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(mRc[1]).first();
+    if (!o) return bad('No existe', 404);
+    if (mRc[2] === 'receipt') {
+      const m = String(body.image || '').match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+      if (!m) return bad('La foto no es válida');
+      if (m[2].length > 1800000) return bad('La foto es muy pesada');
+      const id = crypto.randomUUID();
+      if (o.receipt_id) await env.DB.prepare('DELETE FROM media WHERE id = ?').bind(o.receipt_id).run();
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO media (id, mime, data, order_id, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, m[1], m[2], o.id, now()),
+        env.DB.prepare('UPDATE orders SET receipt_id = ?, receipt_sent_at = NULL WHERE id = ?').bind(id, o.id),
+      ]);
+      return json({ ok: true, url: url.origin + '/media/' + id + '.jpg' });
+    }
+    if (!o.receipt_id) return bad('Primero sube la foto del comprobante');
+    const c = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(o.contact_id).first();
+    if (!c) return bad('No se encontró a la clienta');
+    if (isWa(c)) return bad('Es clienta de WhatsApp: descarga la foto y mándala desde WhatsApp');
+    const texto = '¡Hola! 💕 Te dejo el comprobante de tu envío' + (o.courier ? ' por ' + o.courier : '') + (o.tracking ? '. N° de seguimiento: ' + o.tracking : '') + '.';
+    try {
+      await sendInstagram(env, c, { text: texto }, me.id);
+      await sendInstagram(env, c, { attachment: { type: 'image', payload: { url: url.origin + '/media/' + o.receipt_id + '.jpg' } } }, me.id);
+    } catch (e) { return bad('Instagram no aceptó el envío: ' + e.message); }
+    await env.DB.prepare('UPDATE orders SET receipt_sent_at = ? WHERE id = ?').bind(now(), o.id).run();
+    return json({ ok: true });
+  }
+
   // Cola de preingresos para Claude (Claude la lee desde el navegador de Mar, con su sesión)
   if (path === '/api/claude-queue' && method === 'GET') {
     const rows = await env.DB.prepare("SELECT o.id, o.items, o.total, o.pay_method, o.courier, o.boleta, o.boleta_folio, o.claude_queue, c.username, c.name, f.nombre, f.rut, f.telefono, f.direccion, f.comuna, f.mail, f.obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.claude_queue IS NOT NULL AND o.shipped_at IS NULL ORDER BY o.claude_queue").all();
@@ -2140,6 +2173,13 @@ export default {
       if (url.pathname === '/icono-180.png' || url.pathname === '/apple-touch-icon.png' || url.pathname === '/apple-touch-icon-precomposed.png' || url.pathname === '/icono-512.png') {
         const b = Uint8Array.from(atob(url.pathname === '/icono-512.png' ? ICON_512 : ICON_180), (ch) => ch.charCodeAt(0));
         return new Response(b, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=604800' } });
+      }
+      const mMedia = url.pathname.match(/^\/media\/([0-9a-f-]{36})\.jpg$/);
+      if (mMedia) {
+        const m = await env.DB.prepare('SELECT mime, data FROM media WHERE id = ?').bind(mMedia[1]).first();
+        if (!m) return new Response('no existe', { status: 404 });
+        const bin = Uint8Array.from(atob(m.data), (ch) => ch.charCodeAt(0));
+        return new Response(bin, { headers: { 'content-type': m.mime || 'image/jpeg', 'cache-control': 'public, max-age=31536000' } });
       }
       if (url.pathname === '/privacidad') return new Response(PRIVACY_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
       if (url.pathname === '/export/ventas') {

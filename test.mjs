@@ -76,6 +76,12 @@ ok((await call('/api/refunds',{amount:'24990',reason:'pagó doble',order_id:oid}
   ok((await call('/api/claude-queue')).d.queue.some(q=>q.id===o&&q.courier==='Starken'),'cola: Claude la ve');
   await call('/api/orders/'+o+'/shipped',{tracking:'987654'});
   ok(!(await call('/api/claude-queue')).d.queue.some(q=>q.id===o) && db.prepare('SELECT tracking FROM orders WHERE id=?').get(o).tracking==='987654','cola: preingresado sale de la cola con N°'); }
+{ const o=db.prepare("SELECT o.id FROM orders o JOIN contacts c ON c.id=o.contact_id WHERE c.id NOT LIKE 'wa:%' LIMIT 1").get().id;
+  ok((await call('/api/orders/'+o+'/send-receipt',{})).s===400,'comprobante: pide foto primero');
+  const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const up=(await call('/api/orders/'+o+'/receipt',{image:png})).d; ok(up.ok && /\/media\/.+\.jpg$/.test(up.url),'comprobante: foto guardada');
+  const r=await W.fetch(new Request(up.url.replace(/^https?:\/\/[^/]+/,'https://mcm.test')),env,ctx); ok(r.status===200,'comprobante: foto pública');
+  const before=sent.length; const sr=await call('/api/orders/'+o+'/send-receipt',{}); ok(sr.s===200 && sent.slice(before).some(x=>x.body&&x.body.includes('"image"')),'comprobante: enviado por Instagram'); }
 ok(typeof (await call('/')).d==='string','sirve la página');
 // ---- traer chats: páginas chicas, reintento a la mitad y errores detallados ----
 {
