@@ -730,7 +730,7 @@ async function viewAssistant() {
 }
 
 // ---------- DEVOLUCIONES ----------
-const LINKS = { lioren: 'https://www.lioren.cl', Starken: 'https://www.starkenpro.cl', Chilexpress: 'https://www.chilexpress.cl', 'Blue Express': 'https://www.blue.cl', 'Correos de Chile': 'https://www.correos.cl' };
+const LINKS = { lioren: 'https://www.lioren.cl', Starken: 'https://www.starkenpro.cl/login', Chilexpress: 'https://emprendedores.chilexpress.cl/home', 'Blue Express': 'https://www.blue.cl', 'Correos de Chile': 'https://www.correos.cl' };
 function refundModal(p) {
   modal(`<h2>Pedir devolución</h2><p class="small mute">Le llega una alerta a Mar para transferir y anular la boleta y el preingreso si corresponde.</p>
     <label>Clienta</label><input id="rn" value="${esc(p.name || '')}"><label>Monto a devolver</label><input id="ra" inputmode="numeric" value="${esc(p.amount || '')}">
@@ -822,8 +822,12 @@ async function viewOrders() {
     modal(`<h2>Realizar preingreso</h2><p class="small mute">${esc(o.username ? '@' + o.username : (o.name || ''))} · ${esc(o.items || '')}</p><label>¿Por cuál empresa se envía?</label>
       ${CO.map((c, i) => `<label style="display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0"><input type="radio" name="co" value="${c}" ${o.courier === c || (!o.courier && i === 0) ? 'checked' : ''} style="width:auto"> ${c}</label>`).join('')}
       <p class="small mute">Al continuar copio los datos de envío y abro la página de la empresa para pegarlos.</p>
-      <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Copiar datos y abrir</button></div>`, (w) => {
+      <button id="cl" style="width:100%;margin-bottom:8px">🤖 Que Claude haga el preingreso</button>
+      <p class="small mute" style="margin-top:0">Copia el pedido completo con las instrucciones. Después abre el Claude de tu computador (el que maneja Chrome) y pégalo.</p>
+      <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Lo hago yo: copiar datos y abrir</button></div>`, (w) => {
       $('#no', w).onclick = () => w.remove();
+      $('#cl', w).onclick = async () => { const c = $('input[name=co]:checked', w).value; await copy(textoClaude(o, c)); await api('/api/orders/' + o.id + '/courier', { courier: c }); w.remove();
+        modal(`<h2>✅ Pedido copiado para Claude</h2><ol style="padding-left:18px;line-height:1.7"><li>Abre el <b>Claude de tu computador</b> (el que maneja Chrome).</li><li><b>Pega</b> el mensaje (Cmd + V) y envíalo.</li><li>Claude abre <b>${esc(c)}</b>; tú inicias sesión con tu usuario.</li><li>Revisa el resumen antes de confirmar.</li><li>Al terminar, vuelve aquí y toca <b>«Marcar preingresado»</b>.</li></ol><div class="row"><button class="sec grow" id="again">Copiar de nuevo</button><button class="grow" id="okc">Listo</button></div>`, (w2) => { $('#okc', w2).onclick = () => { w2.remove(); viewOrders(); }; $('#again', w2).onclick = async () => { await copy(textoClaude(o, c)); toast('Copiado de nuevo'); }; }); };
       $('#si', w).onclick = async () => { const c = $('input[name=co]:checked', w).value; await copy(textoEnvio(o, c)); await api('/api/orders/' + o.id + '/courier', { courier: c }); window.open(LINKS[c], '_blank', 'noopener'); w.remove(); toast('Datos copiados: pégalos en ' + c + '. Cuando termines, toca «Marcar preingresado».'); viewOrders(); };
     }); });
   document.querySelectorAll('[data-sh]').forEach((b) => b.onclick = async () => { await api('/api/orders/' + b.dataset.sh + '/shipped', { undo: !!b.dataset.undo }); viewOrders(); });
@@ -843,6 +847,14 @@ function textoEnvio(o, courier) { const f = fichaDe(o) || {};
   const valor = courier === 'Starken' ? 50000 : pagado(o);
   return ['ENVÍO POR ' + courier.toUpperCase(), 'Nombre: ' + (f.nombre || ''), 'RUT: ' + (f.rut || ''), 'Teléfono: ' + (f.telefono || ''), 'Mail: ' + (f.mail || ''), 'Dirección o sucursal: ' + (f.direccion || ''), 'Comuna: ' + (f.comuna || ''),
     'Contenido: ' + (o.items || ''), 'Valor declarado: ' + money(valor)].concat(o.boleta_folio ? ['Boleta N°: ' + o.boleta_folio] : []).concat(f.obs ? ['Obs: ' + f.obs] : []).join('\n'); }
+// Mensaje listo para pegar en el Claude del computador (el que maneja Chrome), para que haga el preingreso
+const SECCION = { Chilexpress: 'la sección EMPRENDEDORES (siempre Emprendedores, no la de personas)', Starken: 'Starken Pro', 'Blue Express': 'la sección de empresas / emprendedores', 'Correos de Chile': 'la sección de empresas' };
+function textoClaude(o, courier) {
+  return ['Hola Claude. Toma el control del navegador y haz este PREINGRESO de envío en ' + courier + ', como los de la semana pasada.', '',
+    'PASOS:', '1. Abre ' + LINKS[courier] + ' y entra a ' + (SECCION[courier] || 'la sección de empresas') + '.', '2. Si pide iniciar sesión, espera: yo entro con mi usuario y te aviso.', '3. Crea un envío nuevo y llena los campos con estos datos, tal cual están escritos.', '4. ANTES de confirmar o pagar, detente y muéstrame el resumen para que yo lo revise.', '5. Cuando quede hecho, dime el número de orden o de seguimiento.', '',
+    'DATOS DEL DESTINATARIO:', textoEnvio(o, courier).split('\n').slice(1).join('\n'), '',
+    'Si falta algún dato o un campo no calza, pregúntame antes de inventar.'].join('\n');
+}
 function preHtml(o) {
   const admin = state.me.role === 'admin'; const falt = fichaFaltas(fichaDe(o)); let h = '';
   h += falt.length ? `<div class="warn">Faltan datos: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green)">Datos completos</div>';
