@@ -119,7 +119,7 @@ const dur = (s) => { if (s == null) return '—'; if (s < 60) return s + ' s'; c
 const mins = (m) => Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
 const TAGS = { pregunta: 'Pregunta de producto', compra: 'Quiere comprar', pago: 'Pagó', problema: 'Problema', mayorista: 'Mayorista' };
 const ACCT_NAMES = { fashionistbymar: 'Fashionist by Mar', fashionstorevr: 'Fashion Store VR' };
-const acct = (u) => ACCT_NAMES[String(u || '').toLowerCase()] || (u ? '@' + u : 'Instagram');
+const acct = (u) => (u ? '@' + u : 'Instagram'); // solo el usuario de Instagram al que le escriben (pedido por Mar)
 const acctName = acct;
 const isWa = (c) => !!c && (c.platform === 'whatsapp' || String(c.id || '').startsWith('wa:'));
 const waNum = (c) => String((c && (c.phone || String(c.id || '').replace(/^wa:/, ''))) || '').replace(/[^0-9]/g, '');
@@ -311,7 +311,7 @@ async function loadList() {
   const el = $('#items'); if (!el) return;
   el.innerHTML = d.contacts.length ? d.contacts.map((c) => `<div class="item ${c.id === state.contactId ? 'on' : ''}" data-id="${esc(c.id)}">
     <div class="row"><span class="u grow">${esc(isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta')))}${payChip(c.last_pay)}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
-    <div class="row" style="gap:5px;margin:3px 0">${isWa(c) ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">escribe a ${esc(acct(c.account_username))}</span>`}${c.other_account ? `<span class="chip both" title="También tiene chat con ${esc(acctName(c.other_account))}">Dos cuentas · reciente: ${esc(acctName((c.other_last_msg_at || 0) > (c.last_msg_at || 0) ? c.other_account : c.account_username))}</span>` : ''}${c.tag ? `<span class="chip ${c.tag}">${TAGS[c.tag] || c.tag}</span>` : ''}</div>
+    <div class="row" style="gap:5px;margin:3px 0">${isWa(c) ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">${esc(acct(c.account_username))}</span>`}${c.other_account ? `<span class="chip both" title="También tiene chat con ${esc(acctName(c.other_account))}">Dos cuentas · reciente: ${esc(acctName((c.other_last_msg_at || 0) > (c.last_msg_at || 0) ? c.other_account : c.account_username))}</span>` : ''}${c.tag ? `<span class="chip ${c.tag}">${TAGS[c.tag] || c.tag}</span>` : ''}</div>
     <div class="t">${esc(c.last_text || '')}</div>${c.waiting_since ? `<div class="wait">Esperando respuesta hace ${ago(c.waiting_since)}</div>` : ''}</div>`).join('') : '<div class="empty">No hay conversaciones aquí</div>';
   el.querySelectorAll('.item').forEach((i) => i.onclick = () => { state.contactId = i.dataset.id; el.querySelectorAll('.item').forEach((x) => x.classList.toggle('on', x === i)); openChat(i.dataset.id, true); });
 }
@@ -343,7 +343,7 @@ function renderChat(id, d, force) {
     return;
   }
   chat.innerHTML = `<div class="head"><div class="row"><b class="grow">${esc(who)}</b>${c.name && c.username ? `<span class="mute small">${esc(c.name)}</span>` : ''}</div>
-    <div class="row small" style="gap:6px;margin-top:4px"><span class="chip ig">Instagram · escribe a ${esc(acct(c.account_username))}</span>${c.waiting_since ? `<span class="wait">esperando hace ${ago(c.waiting_since)}</span>` : ''}</div>
+    <div class="row small" style="gap:6px;margin-top:4px"><span class="chip ig">${esc(acct(c.account_username))}</span>${c.waiting_since ? `<span class="wait">esperando hace ${ago(c.waiting_since)}</span>` : ''}</div>
     ${(d.twins || []).length ? (() => { const t = d.twins[0]; const recent = (t.last_msg_at || 0) > (c.last_msg_at || 0) ? t.account_username : c.account_username;
       return `<div class="twin"><div><b>Esta clienta tiene chat con las dos cuentas.</b><br>Conversación más reciente: <b>${esc(acctName(recent))}</b>${recent === t.account_username ? ' (' + esc(ago(t.last_msg_at)) + ')' : ' (esta)'}</div><button class="sec" id="b-twin" data-id="${esc(t.id)}">Ver chat en ${esc(acctName(t.account_username))}</button></div>`; })() : ''}</div>
     <div class="msgs" id="msgs">${d.messages.map((m) => msgHtml(m)).join('')}</div>
@@ -751,7 +751,7 @@ async function viewOrders() {
   const card = (o) => {
     const risk = o.status === 'no_pagado' && !o.paid_amt && Date.now() - (o.updated_at || o.created_at) > 48 * 3600e3;
     return `<div class="ord ${risk ? 'risk' : ''}"><div class="row"><b class="grow">${esc(o.username ? '@' + o.username : (o.name || 'Clienta'))}</b><b>${money(o.pay_method === 'tarjeta' ? Math.round(o.total * 1.05) : o.total)}</b></div>
-      <div class="small">${esc(o.items)}</div><div class="small mute">escribe a ${esc(acct(o.account_username))} · ${o.pay_method ? esc(o.pay_method) : 'sin método aún'} · ${ago(o.updated_at || o.created_at)}</div>
+      <div class="small">${esc(o.items)}</div><div class="small mute">${esc(acct(o.account_username))} · ${o.pay_method ? esc(o.pay_method) : 'sin método aún'} · ${ago(o.updated_at || o.created_at)}</div>
       ${risk ? '<div class="small" style="color:var(--red);font-weight:700">Venta en riesgo: más de 2 días sin pagar</div>' : ''}
       ${o.paid_amt && o.status !== 'pagado' ? `<div class="small" style="background:#cfe2f3;border-radius:6px;padding:3px 6px;margin-top:4px">🔵 Abonó ${money(o.paid_amt)} · falta ${money(Math.max(0, (o.total || 0) - o.paid_amt))}</div>
         <div style="margin-top:6px;padding:8px;border:1px dashed #3d85c6;border-radius:8px"><div class="small"><b>¿${esc(o.username ? '@' + o.username : (o.name || 'La clienta'))} ya realizó su pago al 100%?</b></div>
@@ -852,7 +852,7 @@ async function viewCases(status) {
 async function openCase(id) {
   let d; try { d = await api('/api/cases/' + id); } catch (e) { return; }
   const k = d.case;
-  $('#cdet').innerHTML = `<div class="row"><h2 class="grow">${esc(k.username ? '@' + k.username : (k.name || 'Clienta'))}</h2>${String(k.contact_id).startsWith('wa:') ? '<span class="chip wsp">WhatsApp · se responde en la app</span>' : `<span class="chip ig">escribe a ${esc(acct(k.account_username))}</span>`}</div>
+  $('#cdet').innerHTML = `<div class="row"><h2 class="grow">${esc(k.username ? '@' + k.username : (k.name || 'Clienta'))}</h2>${String(k.contact_id).startsWith('wa:') ? '<span class="chip wsp">WhatsApp · se responde en la app</span>' : `<span class="chip ig">${esc(acct(k.account_username))}</span>`}</div>
     <label>Tipo de problema</label><select id="ty">${Object.entries(d.types).map(([a, b]) => `<option value="${a}" ${k.type === a ? 'selected' : ''}>${b}</option>`).join('')}</select>
     <label>Resumen</label><div>${esc(k.summary || '')}</div>
     <h2 style="margin-top:18px">Línea de tiempo</h2>${d.events.map((e) => `<div class="ev"><b>${esc(e.title)}</b><span class="small mute">${dt(e.ts)}${e.user_name ? ' · ' + esc(e.user_name) : ''}</span><div class="small">${esc(e.detail || '')}</div></div>`).join('')}
