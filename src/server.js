@@ -114,6 +114,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS pickups (id TEXT PRIMARY KEY, contact_id TEXT, name TEXT, items TEXT, when_ts INTEGER, paid INTEGER, status TEXT NOT NULL, created_by TEXT, created_at INTEGER, morning_alert INTEGER DEFAULT 0, soon_alert INTEGER DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, ts INTEGER, kind TEXT, text TEXT, link TEXT, seen INTEGER DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS refunds (id TEXT PRIMARY KEY, contact_id TEXT, order_id TEXT, case_id TEXT, name TEXT, amount INTEGER, reason TEXT, status TEXT NOT NULL, boleta_folio TEXT, boleta_anulada INTEGER DEFAULT 0, preingreso_anulado INTEGER DEFAULT 0, courier TEXT, created_by TEXT, created_at INTEGER, done_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, user_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, device TEXT, created_at INTEGER, last_ok INTEGER, last_error TEXT)`,
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`,
 ];
 
@@ -415,7 +416,73 @@ async function handleWebhook(req, env, ctx) {
   return new Response('EVENT_RECEIVED');
 }
 
+// ---------- avisos en el celular aunque la app esté cerrada (Web Push) ----------
+// La clave está en Cloudflare como VAPID_JWK (una llave P-256 en formato JWK). El contenido viaja cifrado: ni Apple ni Google lo pueden leer.
+const te = new TextEncoder();
+const b64u = (buf) => b64(buf).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (t) => Uint8Array.from(atob(String(t).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const juntar = (...l) => { const o = new Uint8Array(l.reduce((a, x) => a + x.length, 0)); let i = 0; for (const x of l) { o.set(x, i); i += x.length; } return o; };
+function vapid(env) { try { const k = JSON.parse(env.VAPID_JWK || ''); return k.d && k.x && k.y ? k : null; } catch (e) { return null; } }
+const vapidPub = (k) => b64u(juntar(new Uint8Array([4]), unb64u(k.x), unb64u(k.y)));
+// Solo se manda a los servicios de avisos conocidos (Apple, Google, Mozilla, Microsoft)
+function pushHostOk(u) { try { const x = new URL(u); return x.protocol === 'https:' && !x.port && /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/.test(x.hostname); } catch (e) { return false; } }
+async function hkdf(salt, ikm, info, len) {
+  const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, k, len * 8));
+}
+async function cifrarPush(sub, text) { // RFC 8291 (aes128gcm)
+  const ua = unb64u(sub.p256dh), auth = unb64u(sub.auth), salt = crypto.getRandomValues(new Uint8Array(16));
+  const par = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const mia = new Uint8Array(await crypto.subtle.exportKey('raw', par.publicKey));
+  const uaKey = await crypto.subtle.importKey('raw', ua, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, par.privateKey, 256));
+  const ikm = await hkdf(auth, ecdh, juntar(te.encode('WebPush: info\0'), ua, mia), 32);
+  const cek = await hkdf(salt, ikm, te.encode('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hkdf(salt, ikm, te.encode('Content-Encoding: nonce\0'), 12);
+  const key = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
+  const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, juntar(te.encode(text), new Uint8Array([2]))));
+  return juntar(salt, new Uint8Array([0, 0, 16, 0, mia.length]), mia, c);
+}
+async function mandarPush(env, sub, data) {
+  const k = vapid(env); if (!k || !pushHostOk(sub.endpoint)) return 0;
+  const parte = (o) => b64u(te.encode(JSON.stringify(o)));
+  const jwt = parte({ typ: 'JWT', alg: 'ES256' }) + '.' + parte({ aud: new URL(sub.endpoint).origin, exp: Math.floor(now() / 1000) + 12 * 3600, sub: 'https://mar-client-manager.pages.dev' });
+  const sk = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: k.x, y: k.y, d: k.d }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const firma = b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, sk, te.encode(jwt)));
+  const r = await fetch(sub.endpoint, { method: 'POST', signal: AbortSignal.timeout(8000), body: await cifrarPush(sub, JSON.stringify(data)),
+    headers: { authorization: 'vapid t=' + jwt + '.' + firma + ', k=' + vapidPub(k), 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', ttl: '3600', urgency: 'high' } });
+  if (r.status === 404 || r.status === 410) await env.DB.prepare('DELETE FROM push_subs WHERE endpoint = ?').bind(sub.endpoint).run(); // ese equipo ya no recibe avisos
+  else if (r.status < 300) await env.DB.prepare('UPDATE push_subs SET last_ok = ?, last_error = NULL WHERE endpoint = ?').bind(now(), sub.endpoint).run();
+  else await env.DB.prepare('UPDATE push_subs SET last_error = ? WHERE endpoint = ?').bind((r.status + ' ' + (await r.text().catch(() => ''))).slice(0, 200), sub.endpoint).run();
+  return r.status;
+}
+const PUSH_CAT = { problema: '⚠️ Problema', recibido: '📦 Avisa que recibió su pedido', foto: '📷 Mandó una foto (¿comprobante?)', pago: '💰 Pago o transferencia', datos: '📝 Mandó sus datos de envío', envio: '🚚 Pregunta por su envío', compra: '🛍️ Quiere comprar', retiro: '🏬 Retiro en tienda', pregunta: '❓ Pregunta', archivo: '📎 Mandó un archivo' };
+async function avisarCelular(env, contact, text, cat, ts, mid) {
+  if (!vapid(env) || now() - ts > 15 * 60e3) return;
+  const subs = (await env.DB.prepare('SELECT s.* FROM push_subs s JOIN users u ON u.id = s.user_id WHERE u.active = 1').all()).results || [];
+  if (!subs.length) return;
+  // Si manda varios mensajes seguidos, suena una vez cada 2 minutos (lo importante suena siempre)
+  if (!['problema', 'recibido', 'foto', 'pago'].includes(cat)) {
+    const antes = await env.DB.prepare("SELECT 1 AS x FROM messages WHERE contact_id = ? AND direction = 'in' AND ts > ? AND ts <= ? AND (mid IS NULL OR mid <> ?) LIMIT 1").bind(contact.id, ts - 120e3, ts, mid || '').first();
+    if (antes) return;
+  }
+  const acc = await env.DB.prepare('SELECT username FROM accounts WHERE id = ?').bind(contact.account_id).first();
+  // Los datos de envío (RUT, dirección, teléfono) no se muestran en la pantalla bloqueada
+  const privado = cat === 'datos' || /\d{1,2}\.?\d{3}\.?\d{3}\s?-\s?[\dkK]\b/.test(text);
+  const data = { title: contact.username ? '@' + contact.username : (contact.name || 'Nueva clienta'), body: [PUSH_CAT[cat], privado || /^\[/.test(text) ? '' : text.slice(0, 140), acc && acc.username ? 'a @' + acc.username : ''].filter(Boolean).join('\n'), tag: 'c' + contact.id, id: contact.id };
+  await Promise.allSettled(subs.map((s) => mandarPush(env, s, data)));
+}
+const SW_JS = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('push', (e) => { let d = {}; try { d = e.data.json(); } catch (x) {}
+  e.waitUntil(self.registration.showNotification(d.title || 'APIMar', { body: d.body || 'Tienes un mensaje nuevo', tag: d.tag, renotify: !!d.tag, icon: '/icono-180.png', data: { id: d.id || '' } })); });
+self.addEventListener('notificationclick', (e) => { e.notification.close(); const id = (e.notification.data || {}).id || '';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (l) => { const c = l[0];
+    if (c) { c.postMessage({ abrir: id }); try { return await c.focus(); } catch (x) {} }
+    return self.clients.openWindow(id ? '/?chat=' + encodeURIComponent(id) : '/'); })); });`;
+
 async function processWebhook(env, payload) {
+  const avisos = []; // se mandan mientras se procesa lo demás, para que lleguen al tiro
   for (const entry of payload.entry || []) {
     let accountId = String(entry.id);
     let acc = await env.DB.prepare('SELECT id FROM accounts WHERE id = ?').bind(accountId).first();
@@ -428,12 +495,13 @@ async function processWebhook(env, payload) {
       if (!acc) { await setSetting(env, 'last_unknown_webhook', JSON.stringify({ t: now(), id: entry.id })); continue; }
     }
     for (const ev of entry.messaging || []) {
-      try { await processEvent(env, accountId, ev); } catch (e) { console.log('error evento', e && e.message); }
+      try { await processEvent(env, accountId, ev, avisos); } catch (e) { console.log('error evento', e && e.message); }
     }
   }
+  await Promise.allSettled(avisos);
 }
 
-async function processEvent(env, accountId, ev) {
+async function processEvent(env, accountId, ev, avisos) {
   const msg = ev.message;
   if (!msg) return;
   const ts = ev.timestamp || now();
@@ -482,6 +550,7 @@ async function processEvent(env, accountId, ev) {
   await env.DB.prepare('UPDATE contacts SET last_msg_at = ?, last_in_at = ?, waiting_since = COALESCE(waiting_since, ?), last_text = ? WHERE id = ?')
     .bind(ts, ts, ts, shown, contactId).run();
   contact = await env.DB.prepare('SELECT * FROM contacts WHERE id = ?').bind(contactId).first();
+  if (avisos) avisos.push(avisarCelular(env, contact, shown, msgCategory(text, att), ts, msg.mid).catch((e) => console.log('aviso', e && e.message)));
 
   // Si una clienta que compró manda sus datos de envío, quedan en la libreta
   if (text && (/\d{1,2}\.?\d{3}\.?\d{3}\s?-?\s?[\dkK]\b/.test(text) || /9[\s.-]?\d{4}[\s.-]?\d{4}/.test(text) || text.split('\n').length >= 3)) {
@@ -852,6 +921,7 @@ const ASST_GUIDE = `APIMar es el sistema interno de Fashion Store by Mar para at
 MENÚ:
 - Mi día: tareas y avisos del día.
 - Notificaciones: cuando llega un mensaje de Instagram aparece arriba a la derecha «Nuevo mensaje de…» con su categoría (problema, avisa que recibió su pedido, pago, datos de envío, pregunta por su envío, quiere comprar, retiro, pregunta) y suena un aviso; al tocarla se abre el chat. Para que avise con la pestaña escondida hay que permitir las notificaciones en «Mi día».
+- Avisos con la app cerrada: en Mi día, botón «🔔 Activar avisos» (una vez en cada equipo; en iPhone hay que abrir APIMar desde el ícono de la pantalla de inicio, no desde Safari). Ahí mismo se pueden probar o apagar. Al tocar el aviso se abre el chat.
 - Bandeja: chats de Instagram de @fashionstorevr (los de @fashionistbymar llegarán cuando Meta apruebe el permiso). Se abre un chat, se escribe abajo y se toca Enviar. Botones del chat: Registrar compra, Mandar datos de transferencia, Mandar link de Mercado Pago, Registrar pago. A la derecha del chat están la ficha de la clienta, sus Pagos y sus Pedidos. Instagram solo deja responder hasta 24 horas después del último mensaje de la clienta (hasta 7 días cuando Meta apruebe el permiso «agente humano»). WhatsApp no se responde desde el sistema.
 - Clientas: libreta con la ficha de cada clienta (nombre, RUT, teléfono, dirección, comuna, mail). Las que compran y mandan sus datos por el chat quedan guardadas solas; si mandan datos distintos, el chat pregunta si se quieren modificar.
 - Pedidos: cuatro columnas. «No pagados», «Abonados» (pagó una parte; pregunta «¿ya realizó su pago al 100%?» y con «Sí, completó su pago» pasa a Pagados), «Pago por revisar» (mandó comprobante sin confirmar) y «Pagados». En Pagados: primero «¿Quieres hacer boleta?» (Sí o No). Si es Sí: «Realizar boleta» copia los datos y abre Lioren, donde el favorito «Rellenar con APIMar» llena el formulario; después «Anotar N° de boleta». Luego «Realizar preingreso»: se elige Blue Express, Chilexpress, Starken o Correos de Chile, se copian los datos y se abre la página de la empresa; al terminar, «Marcar preingresado».
@@ -1366,6 +1436,23 @@ async function api(req, env, ctx, url) {
       news = (await env.DB.prepare("SELECT m.contact_id AS id, m.text, m.cat, m.ts, c.username, c.name, a.username AS account FROM messages m JOIN contacts c ON c.id = m.contact_id LEFT JOIN accounts a ON a.id = m.account_id WHERE m.rowid > ? AND m.direction = 'in' AND m.cat IS NOT NULL AND m.ts > ? AND " + NOT_WA.replace(/platform/g, 'c.platform') + ' ORDER BY m.rowid LIMIT 8').bind(cur, now() - 15 * 60e3).all()).results || [];
     }
     return json({ ok: true, alerts: unread ? unread.n : 0, waiting: waiting ? waiting.n : 0, cursor: top.r, news });
+  }
+
+  // ----- avisos en el celular -----
+  if (path === '/api/push/key') { const k = vapid(env); return json({ key: k ? vapidPub(k) : null }); }
+  if (path === '/api/push/subscribe' && method === 'POST') {
+    const ks = body.keys || {}; const ep = String(body.endpoint || '');
+    let bien = false; try { bien = pushHostOk(ep) && ep.length < 1500 && unb64u(ks.p256dh).length === 65 && unb64u(ks.auth).length === 16; } catch (e) { /* datos malos */ }
+    if (!bien) return bad('Este equipo no permite recibir avisos');
+    await env.DB.prepare('INSERT INTO push_subs (endpoint, user_id, p256dh, auth, device, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth').bind(ep, me.id, ks.p256dh, ks.auth, String(body.device || '').slice(0, 40), now()).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/push/unsubscribe' && method === 'POST') { await env.DB.prepare('DELETE FROM push_subs WHERE endpoint = ? AND user_id = ?').bind(String(body.endpoint || ''), me.id).run(); return json({ ok: true }); }
+  if (path === '/api/push/test' && method === 'POST') {
+    const sub = await env.DB.prepare('SELECT * FROM push_subs WHERE endpoint = ? AND user_id = ?').bind(String(body.endpoint || ''), me.id).first();
+    if (!sub) return bad('Primero activa los avisos en este equipo');
+    let st = 0; try { st = await mandarPush(env, sub, { title: 'APIMar', body: '🔔 ¡Funciona! Así te llegarán los mensajes nuevos.', tag: 'prueba' }); } catch (e) { /* sin conexión */ }
+    return st >= 200 && st < 300 ? json({ ok: true }) : bad('El aviso no salió (código ' + st + ')', 502);
   }
 
   if (path === '/api/home') return json(await homeData(env, me));
@@ -2212,6 +2299,7 @@ export default {
       if (url.pathname === '/oauth/start') return oauthStart(req, env, url);
       if (url.pathname === '/oauth/callback') return oauthCallback(req, env, url);
       // Para instalar APIMar en la pantalla de inicio del celular (iPhone: Compartir › Agregar a inicio)
+      if (url.pathname === '/sw.js') return new Response(SW_JS, { headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-cache' } });
       if (url.pathname === '/manifest.json') return json({ name: 'APIMar', short_name: 'APIMar', start_url: '/', display: 'standalone', background_color: '#fbf7f8', theme_color: '#c2527a', icons: [{ src: '/icono-180.png', sizes: '180x180', type: 'image/png' }, { src: '/icono-512.png', sizes: '512x512', type: 'image/png' }] });
       if (url.pathname === '/icono-180.png' || url.pathname === '/apple-touch-icon.png' || url.pathname === '/apple-touch-icon-precomposed.png' || url.pathname === '/icono-512.png') {
         const b = Uint8Array.from(atob(url.pathname === '/icono-512.png' ? ICON_512 : ICON_180), (ch) => ch.charCodeAt(0));

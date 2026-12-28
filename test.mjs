@@ -622,3 +622,36 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const de = (id) => (ls.find((c) => c.id === id) || {}).buy;
   ok(de('pd1') === 'pagado|135000|135000' && de('pd2') === 'pagado|100000|100000', 'la bandeja recibe el total pagado de la compra, no solo el último pago: ' + de('pd1'));
 }
+// ---- avisos en el celular con la app cerrada ----
+{
+  const prev = globalThis.fetch, out = []; let estado = 201;
+  globalThis.fetch = async (u, o = {}) => { if (String(u).startsWith('https://web.push.apple.com/')) { out.push({ u: String(u), o }); return new Response('', { status: estado }); } return prev(u, o); };
+  const g = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }); env.VAPID_JWK = JSON.stringify(g.privateKey.export({ format: 'jwk' }));
+  const ua = crypto.createECDH('prime256v1'); ua.generateKeys(); const auth = crypto.randomBytes(16);
+  const keys = { p256dh: ua.getPublicKey('base64url'), auth: auth.toString('base64url') }, endpoint = 'https://web.push.apple.com/abc';
+  ok((await call('/api/push/subscribe', { endpoint: 'https://malo.cl/x', keys })).s === 400 && (await call('/api/push/subscribe', { endpoint, keys, device: 'iPhone' })).s === 200, 'guarda el teléfono y rechaza direcciones desconocidas');
+  const abrir = (b) => { b = Buffer.from(b); const salt = b.subarray(0, 16), as = b.subarray(21, 86), h = (s, i, inf, n) => Buffer.from(crypto.hkdfSync('sha256', i, s, inf, n));
+    const ikm = h(auth, ua.computeSecret(as), Buffer.concat([Buffer.from('WebPush: info\0'), ua.getPublicKey(), as]), 32); const c = b.subarray(86);
+    const d = crypto.createDecipheriv('aes-128-gcm', h(salt, ikm, 'Content-Encoding: aes128gcm\0', 16), h(salt, ikm, 'Content-Encoding: nonce\0', 12)); d.setAuthTag(c.subarray(-16));
+    return JSON.parse(Buffer.concat([d.update(c.subarray(0, -16)), d.final()]).subarray(0, -1).toString()); };
+  const manda = async (mid, text) => { const e = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id: '99901' }, recipient: { id: '17841' }, timestamp: Date.now(), message: { mid, text } }] }] });
+    await call('/webhook', e, { 'x-hub-signature-256': 'sha256=' + crypto.createHmac('sha256', 'secreto').update(e).digest('hex') }); };
+  await manda('psh1', 'hola, tienen el bolso negro?');
+  const m = out[0] && abrir(out[0].o.body);
+  ok(out.length === 1 && m.title === 'Nueva clienta' && m.body.includes('bolso negro') && m.id === '99901', 'el mensaje llega cifrado al teléfono: ' + JSON.stringify(m));
+  const [, jwt, k] = out[0].o.headers.authorization.match(/^vapid t=(.+), k=(.+)$/); const [a, b, f] = jwt.split('.');
+  ok(crypto.verify('sha256', Buffer.from(a + '.' + b), { key: g.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(f, 'base64url')) && JSON.parse(Buffer.from(b, 'base64url')).aud === 'https://web.push.apple.com' && k === (await call('/api/push/key')).d.key, 'la firma del aviso es válida');
+  await manda('psh2', 'en talla M'); ok(out.length === 1, 'varios mensajes seguidos no suenan a cada rato');
+  await manda('psh3', 'Soy Vero Rose\n12.345.678-5\n+56 9 8765 4321\nLos Leones 100\nProvidencia transferencia');
+  ok(!out.slice(1).some((x) => /12\.345|Leones/.test(abrir(x.o.body).body)), 'los datos personales no salen en la pantalla bloqueada');
+  ok((await call('/api/push/test', { endpoint })).s === 200, 'botón de probar'); estado = 410; await call('/api/push/test', { endpoint });
+  ok(db.prepare('SELECT COUNT(*) AS c FROM push_subs').get().c === 0, 'si el teléfono ya no recibe avisos, se quita solo');
+  // El programa que muestra el aviso en el teléfono (sw.js)
+  const r = await W.fetch(new Request('https://mcm.test/sw.js'), env, ctx); const code = await r.text(); const h = {}, L = []; let abiertas = [];
+  const self = { addEventListener: (n, f) => { h[n] = f; }, registration: { showNotification: async (t, x) => L.push([t, x]) }, clients: { matchAll: async () => abiertas, openWindow: async (u) => L.push(u) } };
+  new Function('self', code)(self); let w; const e = (x) => ({ waitUntil: (p) => { w = p; }, ...x });
+  h.push(e({ data: { json: () => m } })); await w; h.notificationclick(e({ notification: { close() {}, data: { id: '99901' } } })); await w;
+  abiertas = [{ postMessage: (d) => L.push(d), focus: async () => L.push('foco') }]; h.notificationclick(e({ notification: { close() {}, data: { id: '99901' } } })); await w;
+  ok(r.headers.get('content-type').includes('javascript') && L[0][0] === 'Nueva clienta' && L[1] === '/?chat=99901' && L[2].abrir === '99901' && L[3] === 'foco', 'el teléfono muestra el aviso y al tocarlo abre ese chat');
+  delete env.VAPID_JWK; globalThis.fetch = prev;
+}

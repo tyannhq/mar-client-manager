@@ -100,6 +100,7 @@ table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px so
 .noti .tx{font-size:16px;color:var(--ink);overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 .noti .ab{margin-top:10px;width:100%;font-size:16px;padding:10px}
 .notibox .cl{display:block;width:100%;margin-top:14px;background:transparent;border:2px solid #fff;color:#fff;font-size:16px;padding:10px}
+.pushc{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px;border-color:var(--red)}.pushl{margin:0 4px 14px}
 .payln{display:flex;gap:8px;align-items:center;font-size:13px;padding:5px 0;border-bottom:1px solid var(--line)}.payln>span:first-child:not(.grow){color:var(--green);white-space:nowrap}
 .payrev{background:var(--amber2);border-radius:10px;padding:10px;margin-top:8px}.payrev img{max-height:140px;max-width:100%;border-radius:8px;display:block;margin:6px 0}
 .compra+.compra{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}.compra .paysum{margin:8px 0 4px}.right{text-align:right;margin-top:6px}
@@ -172,7 +173,7 @@ function notiMsg(n) {
   d.onclick = () => { d.remove(); if (!list.children.length) box.remove(); else head(); go('bandeja:' + n.id); };
   list.prepend(d); while (list.children.length > 6) list.lastChild.remove();
   const head = () => { const k = list.children.length; box.querySelector('h2').textContent = k > 1 ? '🔔 ' + k + ' MENSAJES NUEVOS' : '🔔 NUEVO MENSAJE'; }; head();
-  if (window.Notification && Notification.permission === 'granted' && document.visibilityState !== 'visible') { try { const nt = new Notification('Nuevo mensaje de ' + quien, { body: c[0] + '\n' + (n.text || ''), tag: 'm' + n.id }); nt.onclick = () => { window.focus(); go('bandeja:' + n.id); }; } catch (e) {} }
+  if (window.Notification && Notification.permission === 'granted' && pushSt !== 'on' && document.visibilityState !== 'visible') { try { const nt = new Notification('Nuevo mensaje de ' + quien, { body: c[0] + '\n' + (n.text || ''), tag: 'm' + n.id }); nt.onclick = () => { window.focus(); go('bandeja:' + n.id); }; } catch (e) {} }
   return true;
 }
 async function beat() {
@@ -197,7 +198,48 @@ async function start() {
   }
   const h = location.hash.replace('#', '').split('?')[0];
   if (h) state.view = h;
-  render(); beat();
+  const chat = new URLSearchParams(location.search).get('chat');
+  if (chat) { history.replaceState(null, '', '/'); go('bandeja:' + chat); } else render();
+  beat(); pushEstado(true);
+}
+
+// ---------- avisos con la app cerrada (Web Push) ----------
+let pushSt = ''; // '' sin saber · 'no' no se puede · 'icono' iPhone abierto en Safari · 'bloq' · 'off' · 'on'
+const esCel = /iPhone|iPad|Android/i.test(navigator.userAgent); const equipo = esCel ? 'este teléfono' : 'este computador';
+if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); navigator.serviceWorker.addEventListener('message', (e) => { if (state.me && e.data && e.data.abrir) go('bandeja:' + e.data.abrir); }); }
+async function pushSub() { const r = await navigator.serviceWorker.ready; return r.pushManager.getSubscription(); }
+const pushGuardar = (sub) => api('/api/push/subscribe', { ...sub.toJSON(), device: (navigator.userAgent.match(/iPhone|iPad|Android|Macintosh|Windows/) || ['Otro'])[0] });
+async function pushEstado(guardar) {
+  try {
+    if (!('serviceWorker' in navigator && 'PushManager' in window && window.Notification)) pushSt = /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone ? 'icono' : 'no';
+    else if (Notification.permission === 'denied') pushSt = 'bloq';
+    else { const s = await pushSub(); pushSt = s && Notification.permission === 'granted' ? 'on' : 'off'; if (s && guardar && state.me) await pushGuardar(s); }
+  } catch (e) { /* se intenta la próxima vez */ }
+  pintaPush();
+}
+async function pushActivar() {
+  const permiso = await Notification.requestPermission(); // tiene que ser lo primero después del toque (regla del iPhone)
+  if (permiso !== 'granted') { await pushEstado(); toast('No diste permiso para los avisos'); return; }
+  const { key } = await api('/api/push/key'); if (!key) throw new Error('Los avisos todavía no están configurados');
+  const k = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const r = await navigator.serviceWorker.ready;
+  const sub = await r.pushManager.getSubscription() || await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: k });
+  await pushGuardar(sub); await pushEstado(); await api('/api/push/test', { endpoint: sub.endpoint }); toast('Avisos activados: te mandé uno de prueba');
+}
+async function pushApagar() { const s = await pushSub(); if (s) { await api('/api/push/unsubscribe', { endpoint: s.endpoint }).catch(() => {}); await s.unsubscribe(); } await pushEstado(); }
+function pushHtml() {
+  if (pushSt === 'off') return `<div class="card pushc"><div class="grow"><b>🔔 Avisos con la app cerrada</b><div class="small mute">Te avisa en ${equipo} cuando llega un mensaje de Instagram.</div></div><button class="red" id="pu-on">Activar avisos</button></div>`;
+  if (pushSt === 'icono') return '<div class="card pushc"><div><b>🔔 Avisos en el iPhone</b><div class="small mute">Para activarlos, abre APIMar desde el ícono de tu pantalla de inicio (no desde Safari).</div></div></div>';
+  if (pushSt === 'bloq') return `<div class="card pushc"><div><b>🔕 Los avisos están bloqueados</b><div class="small mute">${esCel ? 'En el teléfono entra a Ajustes › Notificaciones › APIMar y activa «Permitir notificaciones».' : 'Toca el candado al lado de la dirección de la página y permite las notificaciones.'}</div></div></div>`;
+  if (pushSt === 'on') return `<div class="small mute pushl">🔔 Avisos activados en ${equipo} · <a href="#" id="pu-test">Probar</a> · <a href="#" id="pu-off">Apagar</a></div>`;
+  return '';
+}
+function pintaPush() {
+  const c = $('#pushc'); if (!c) return; c.innerHTML = pushHtml();
+  const on = $('#pu-on'), t = $('#pu-test'), off = $('#pu-off');
+  if (on) on.onclick = async () => { on.disabled = true; try { await pushActivar(); } catch (e) { toast(e.message); on.disabled = false; } };
+  if (t) t.onclick = async (e) => { e.preventDefault(); try { const s = await pushSub(); await api('/api/push/test', { endpoint: s && s.endpoint }); toast('Te mandé un aviso de prueba'); } catch (x) { toast(x.message); } };
+  if (off) off.onclick = async (e) => { e.preventDefault(); try { await pushApagar(); toast('Avisos apagados en ' + equipo); } catch (x) { toast(x.message); } };
 }
 
 function renderSetup() {
@@ -227,7 +269,7 @@ function render() {
     ${links.map(([k, l]) => `<a href="#${k}" data-v="${k}" class="${state.view === k ? 'on' : ''}">${l}<span id="b-${k}"></span></a>`).join('')}
     <div class="sp"></div><div class="who">${esc(state.me.name)} · ${admin ? 'Administradora' : 'Equipo'}</div><a href="#" id="out">Cerrar sesión</a></nav><main id="main"></main></div>`;
   document.querySelectorAll('nav a[data-v]').forEach((a) => a.onclick = (e) => { e.preventDefault(); state.view = a.dataset.v; location.hash = state.view; render(); });
-  $('#out').onclick = async (e) => { e.preventDefault(); await api('/api/logout', {}); state.me = null; renderLogin(); };
+  $('#out').onclick = async (e) => { e.preventDefault(); try { if (pushSt === 'on') await pushApagar(); } catch (x) { /* igual se cierra */ } await api('/api/logout', {}); state.me = null; renderLogin(); };
   paintBadges();
   const v = { inicio: viewHome, bandeja: viewInbox, pedidos: viewOrders, problemas: viewCases, retiros: viewPickups, devoluciones: viewRefunds, clientas: viewClients, equipo: viewTeam, alertas: viewAlerts, ajustes: viewSettings, asistente: viewAssistant }[state.view] || viewHome;
   if (!admin && ['equipo', 'alertas', 'ajustes'].includes(state.view)) { state.view = 'bandeja'; return render(); }
@@ -265,7 +307,7 @@ async function viewHome() {
     const C = 2 * Math.PI * 84; const sp = d.speed; const goalS = d.goal * 60;
     const lvl = sp.avgSecs == null ? '' : sp.avgSecs <= goalS ? 'verde' : sp.avgSecs <= goalS * 3 ? 'amarillo' : 'rojo';
     const lvlTxt = { verde: 'Rápido', amarillo: 'Algo lento', rojo: 'Muy lento', '': 'Sin respuestas aún' }[lvl];
-    h.innerHTML = `<div class="hero"><div class="ring"><svg width="200" height="200"><defs><linearGradient id="g1" x1="0" x2="1"><stop offset="0" stop-color="#f09abb"/><stop offset="1" stop-color="${d.pct >= 100 ? '#2f8f5b' : '#c2547a'}"/></linearGradient></defs>
+    h.innerHTML = `<div id="pushc"></div><div class="hero"><div class="ring"><svg width="200" height="200"><defs><linearGradient id="g1" x1="0" x2="1"><stop offset="0" stop-color="#f09abb"/><stop offset="1" stop-color="${d.pct >= 100 ? '#2f8f5b' : '#c2547a'}"/></linearGradient></defs>
       <circle class="bg" cx="100" cy="100" r="84"/><circle class="fg" cx="100" cy="100" r="84" stroke-dasharray="${C}" stroke-dashoffset="${C}" id="fg"/></svg><div class="num"><b>${d.pct}%</b><span>avance del día</span></div></div>
       <div><h1>${sal}, ${esc(d.name)} 💕</h1><p>${frase}</p><div class="pills">
       <div class="pill ${d.waiting ? 'rojo' : 'verde'}"><b>${d.waiting}</b><span>esperando respuesta</span></div>
@@ -274,12 +316,12 @@ async function viewHome() {
       <div class="pill"><b>${mins(sp.activeMin)}</b><span>trabajando hoy</span></div></div></div></div>
       <div class="hgrid"><div class="card"><h2>Tus tareas de hoy</h2>${d.tasks.map((t) => { const ok = t.total === 0 || t.done >= t.total; const w = t.total ? Math.round(t.done / t.total * 100) : 100;
         return `<div class="task ${ok ? 'ok' : ''}" data-go="${t.link}"><div class="ck">${ok ? '✓' : ''}</div><div class="grow"><b>${t.label}</b><div class="small mute">${t.total ? t.done + ' de ' + t.total + ' · ' : ''}${esc(t.hint)}</div><div class="bar"><i style="width:${w}%"></i></div></div><span class="go">${ok ? 'Listo' : 'Ir →'}</span></div>`; }).join('')}</div>
-      <div class="card"><div class="row"><h2 class="grow">Avisos</h2>${window.Notification && Notification.permission === 'default' ? '<button class="sec" id="noti" style="padding:5px 10px;font-size:12px">Activar avisos en este equipo</button>' : ''}</div>
+      <div class="card"><div class="row"><h2 class="grow">Avisos</h2></div>
       ${d.avisos.map((a) => `<div class="av ${a.level}" data-go="${esc(a.link)}"><i></i><span class="grow">${esc(a.text)}</span><span class="small">Ver →</span></div>`).join('') || '<div class="empty">Sin avisos. Todo en orden ✨</div>'}
       <p class="small mute" style="margin-top:10px">🔴 urgente · 🟡 atención. Tocando un aviso vas directo a resolverlo.</p></div></div>`;
     requestAnimationFrame(() => { const fg = $('#fg'); if (fg) fg.style.strokeDashoffset = C * (1 - Math.min(100, d.pct) / 100); });
     h.querySelectorAll('[data-go]').forEach((el) => el.onclick = () => go(el.dataset.go));
-    if ($('#noti')) $('#noti').onclick = async (e) => { e.stopPropagation(); await Notification.requestPermission(); paint(); };
+    pintaPush();
   };
   await paint(); homeTimer = setInterval(() => { if (!document.hidden) paint(); }, 45000);
 }
