@@ -600,11 +600,9 @@ ok(typeof (await call('/')).d==='string','sirve la página');
 // ---- pago doble: Mercado Pago lo confirma y además se anota a mano ----
 {
   const T = Date.now(), n = (q) => db.prepare(q).get();
-  db.exec('CREATE TABLE IF NOT EXISTS mp_transfers (id TEXT PRIMARY KEY, amount INTEGER, ts INTEGER, payment_id TEXT, status TEXT)');
   db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at) VALUES ('pd1', '17841', 'pago.doble', ?)").run(T);
   db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at, updated_at) VALUES ('pdo', 'pd1', '17841', 'RELOJ', 135000, 'pagado', ?, ?)").run(T - 9e7, T);
-  db.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind, ref) VALUES ('man:pd-a', 'pd1', 'pdo', 30000, 'confirmado', ?, 'transferencia', NULL), ('tr:pd-b', 'pd1', 'pdo', 105000, 'confirmado', ?, 'transferencia', '197'), ('man:pd-c', 'pd1', 'pdo', 105000, 'confirmado', ?, 'transferencia', NULL)").run(T - 8e7, T - 2e5, T - 1e5);
-  db.prepare("INSERT INTO mp_transfers VALUES ('mpt:197', 105000, ?, 'tr:pd-b', 'asignada')").run(T);
+  db.prepare("INSERT INTO mp_payments (id, contact_id, order_id, amount, status, ts, kind, ref) VALUES ('man:pd-a', 'pd1', 'pdo', 30000, 'confirmado', ?, 'transferencia', NULL), ('tr:pd-b', 'pd1', 'pdo', 105000, 'confirmado', ?, 'transferencia', '197897710550'), ('man:pd-c', 'pd1', NULL, 105000, 'confirmado', ?, 'transferencia', NULL)").run(T - 8e7, T - 2e5, T - 1e5);
   const o = (await call('/api/orders')).d.orders.find((x) => x.id === 'pdo');
   ok(o.paid_amt === 135000 && n("SELECT status AS s FROM mp_payments WHERE id = 'man:pd-c'").s === 'duplicado' && n("SELECT status AS s FROM mp_payments WHERE id = 'man:pd-a'").s === 'confirmado', 'el pago repetido no se suma y el abono se mantiene: ' + o.paid_amt);
   ok((await call('/api/contacts/pd1?visto=0')).d.payments.length === 2, 'el chat muestra solo los dos pagos reales');

@@ -909,12 +909,16 @@ async function asstState(env, me) {
 // pagó todo → «pagado»; abonó → «no pagado» (con saldo pendiente), así aparece en la pestaña Pedidos.
 // Un mismo pago puede quedar dos veces: Mercado Pago lo confirma solo y además alguien lo anota a mano.
 // Se marca 'duplicado' (no se borra) el anotado a mano SOLO si: misma clienta, mismo monto, menos de 24 h entre ambos,
-// el otro está verificado en Mercado Pago, y sin él el pedido igual queda pagado completo (o sea, sobraba).
+// el otro tiene N° de operación, y sin él el pedido igual queda pagado completo (o sea, sobraba).
+// El repetido suele quedar suelto (order_id nulo), porque cuando se anotó el pedido ya estaba pagado.
 async function quitarPagosDobles(env) {
-  const ms = ((await env.DB.prepare("SELECT m.id, m.amount, o.id AS oid, o.total, (SELECT v.id FROM mp_payments v WHERE v.contact_id = m.contact_id AND v.id <> m.id AND v.kind = 'transferencia' AND v.status = 'confirmado' AND v.amount = m.amount AND v.order_id = m.order_id AND ABS(v.ts - m.ts) < 86400000 AND EXISTS (SELECT 1 FROM mp_transfers t WHERE t.payment_id = v.id AND t.status = 'asignada') LIMIT 1) AS vid FROM mp_payments m JOIN orders o ON o.id = m.order_id WHERE m.id LIKE 'man:%' AND m.kind = 'transferencia' AND m.status = 'confirmado' AND (m.ref IS NULL OR m.ref LIKE 'Pago completo%') AND m.ts > ?").bind(now() - 60 * 86400e3).all()).results || []).filter((m) => m.vid && m.total);
+  const ms = (await env.DB.prepare("SELECT m.id, m.contact_id, m.amount, COALESCE(v.order_id, m.order_id) AS oid FROM mp_payments m JOIN mp_payments v ON v.contact_id = m.contact_id AND v.id <> m.id AND v.amount = m.amount AND v.kind = 'transferencia' AND v.status = 'confirmado' AND LENGTH(v.ref) >= 6 AND v.ref NOT GLOB '*[^0-9]*' AND ABS(v.ts - m.ts) < 86400000 AND (v.order_id IS NULL OR m.order_id IS NULL OR v.order_id = m.order_id) WHERE m.id LIKE 'man:%' AND m.kind = 'transferencia' AND m.status = 'confirmado' AND (m.ref IS NULL OR m.ref LIKE 'Pago completo%') AND m.ts > ?").bind(now() - 60 * 86400e3).all()).results || [];
   for (const m of ms) {
-    const s = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM mp_payments WHERE order_id = ? AND status IN ('aprobado', 'confirmado')").bind(m.oid).first();
-    if (s.s - m.amount >= m.total) await env.DB.prepare("UPDATE mp_payments SET status = 'duplicado' WHERE id = ?").bind(m.id).run();
+    const o = m.oid ? await env.DB.prepare('SELECT id, total, created_at FROM orders WHERE id = ?').bind(m.oid).first()
+      : await env.DB.prepare("SELECT id, total, created_at FROM orders WHERE contact_id = ? AND status NOT IN ('anulado', 'rechazado') ORDER BY created_at DESC LIMIT 1").bind(m.contact_id).first();
+    if (!o || !o.total) continue;
+    const s = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM mp_payments WHERE id <> ? AND contact_id = ? AND status IN ('aprobado', 'confirmado') AND (order_id = ? OR (order_id IS NULL AND ts >= ?))").bind(m.id, m.contact_id, o.id, o.created_at - 86400e3).first();
+    if (s.s >= o.total) await env.DB.prepare("UPDATE mp_payments SET status = 'duplicado' WHERE id = ? AND status = 'confirmado'").bind(m.id).run();
   }
 }
 async function linkPayment(env, paymentId) {
@@ -1042,6 +1046,7 @@ async function matchTransfers(env) {
     await addAlert(env, 'pago', '✅ Transferencia verificada en Mercado Pago: ' + (pick.username ? '@' + pick.username : 'clienta') + ' pagó ' + fmtMoney(amount) + (falta ? ' (abono, falta ' + fmtMoney(falta) + ')' : ' (pago completo)') + ' · N° ' + p.id, 'bandeja');
     matched++;
   }
+  if (matched) { try { await quitarPagosDobles(env); } catch (e) { console.log('pagos dobles', e && e.message); } }
   if (first) await setSetting(env, 'mpt_init', '1');
   return { checked: trs.length, matched };
 }
@@ -1055,7 +1060,7 @@ async function exportKey(env) {
 }
 function cl(ts) { return new Date(ts).toLocaleString('es-CL', { timeZone: 'America/Santiago', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).replace(',', ''); }
 async function ventasRows(env) {
-  try { await quitarPagosDobles(env); } catch (e) { /* todavía no hay transferencias verificadas */ }
+  try { await quitarPagosDobles(env); } catch (e) { console.log('pagos dobles', e && e.message); }
   const since = now() - 60 * 86400e3;
   const KN = { mercadopago: 'MP LINK', transferencia: 'TRANSFERENCIA', efectivo: 'EFECTIVO', tarjeta: 'TARJETA' };
   const ACC = { fashionstorevr: 'FASHION STORE VR', fashionistbymar: 'FASHIONIST BY MAR' };
@@ -1645,7 +1650,7 @@ async function api(req, env, ctx, url) {
       const loose = ((await env.DB.prepare("SELECT p.id FROM mp_payments p LEFT JOIN orders o ON o.id = p.order_id WHERE p.status IN ('aprobado', 'confirmado') AND p.ts > ? AND (p.order_id IS NULL OR o.id IS NULL OR o.status IN ('anulado', 'rechazado', 'ofrecido', 'por_revisar')) LIMIT 50").bind(now() - 60 * 86400e3).all()).results) || [];
       for (const x of loose) await linkPayment(env, x.id);
     } catch (e) { console.log('unir pagos', e && e.message); }
-    try { await quitarPagosDobles(env); } catch (e) { /* todavía no hay transferencias verificadas */ }
+    try { await quitarPagosDobles(env); } catch (e) { console.log('pagos dobles', e && e.message); }
     const rows = await env.DB.prepare("SELECT o.*, c.username, c.name, c.platform AS c_platform, c.phone AS c_phone, c.id AS c_id, a.username AS account_username, u.name AS created_by_name, r.name AS reviewed_by_name, f.id AS f_id, f.nombre AS f_nombre, f.rut AS f_rut, f.telefono AS f_telefono, f.direccion AS f_direccion, f.comuna AS f_comuna, (SELECT COALESCE(SUM(p.amount), 0) FROM mp_payments p WHERE p.order_id = o.id AND p.status IN ('aprobado', 'confirmado')) AS paid_amt, f.mail AS f_mail, f.obs AS f_obs FROM orders o JOIN contacts c ON c.id = o.contact_id LEFT JOIN accounts a ON a.id = o.account_id LEFT JOIN users u ON u.id = o.created_by LEFT JOIN users r ON r.id = o.reviewed_by LEFT JOIN clients f ON f.ukey = LOWER(c.username) WHERE o.status IN ('no_pagado','por_revisar','pagado') ORDER BY o.updated_at DESC LIMIT 300").all();
     return json({ orders: rows.results || [] });
   }

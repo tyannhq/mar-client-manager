@@ -100,6 +100,10 @@ table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px so
 .noti .tx{font-size:16px;color:var(--ink);overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 .noti .ab{margin-top:10px;width:100%;font-size:16px;padding:10px}
 .notibox .cl{display:block;width:100%;margin-top:14px;background:transparent;border:2px solid #fff;color:#fff;font-size:16px;padding:10px}
+.payln{display:flex;gap:8px;align-items:center;font-size:13px;padding:5px 0;border-bottom:1px solid var(--line)}.payln>span:first-child:not(.grow){color:var(--green);white-space:nowrap}
+.payrev{background:var(--amber2);border-radius:10px;padding:10px;margin-top:8px}.payrev img{max-height:140px;max-width:100%;border-radius:8px;display:block;margin:6px 0}
+.compra+.compra{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}.compra .paysum{margin:8px 0 4px}.right{text-align:right;margin-top:6px}
+.side details{margin-top:8px}.side summary{cursor:pointer;color:var(--mute)}
 .banner{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 18px;border-radius:14px;z-index:11;box-shadow:0 8px 30px rgba(0,0,0,.25);cursor:pointer;max-width:90vw}
 @media(max-width:900px){.hero{grid-template-columns:1fr;justify-items:center;text-align:center}.hgrid{grid-template-columns:1fr}.pills{justify-content:center}}
 @media(max-width:1100px){.inbox{grid-template-columns:280px 1fr}.side{display:none}.cols{grid-template-columns:1fr}}
@@ -465,22 +469,38 @@ function paySummary(ps) {
   return paid >= due ? `<div class="paysum full">✅ <b>Pagado completo</b> · ${money(paid)} de ${money(due)}</div>`
     : `<div class="paysum part">🟡 <b>Abonó ${money(paid)} de ${money(due)}</b> · falta <b>${money(due - paid)}</b></div>`;
 }
-function payLabel(p) {
-  if (!p.amount || !p.total_due) return '';
-  return p.amount >= p.total_due ? ' · <span style="color:#2e7d4f">pago completo</span>' : ' · <span style="color:#7a5600">abono</span>';
+// Un pago en una sola línea: fecha, monto y cómo pagó. Los que faltan revisar muestran la foto y los botones.
+function payLine(p) {
+  const KN = { mercadopago: 'Mercado Pago', efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia' };
+  const f = new Date(p.ts).toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' });
+  const ok = p.status === 'aprobado' || p.status === 'confirmado';
+  const foto = p.proof && ok ? ` · <a href="${esc(p.proof)}" target="_blank" rel="noopener">foto</a>` : '';
+  const tip = (p.ref && /^\d+$/.test(p.ref) ? 'N° de operación ' + p.ref + ' · ' : '') + (String(p.id).startsWith('man:') ? 'Anotado a mano' : ok ? 'Verificado' : '');
+  if (p.status === 'por_revisar') return `<div class="payrev"><b>🧾 Mandó un comprobante</b> <span class="small mute">${f}</span>${p.proof ? `<a href="${esc(p.proof)}" target="_blank" rel="noopener"><img src="${esc(p.proof)}" alt="comprobante"></a>` : ''}<div class="small">¿Llegó la plata?</div><div class="row" style="gap:6px;margin-top:6px"><button class="green" data-pok="${esc(p.id)}">Sí llegó</button><button class="sec" data-pno="${esc(p.id)}">No llegó</button></div></div>`;
+  return `<div class="payln" title="${esc(tip)}"><span>${ok ? '✓' : '✕'} ${f}</span><span class="grow mute">${KN[p.kind] || 'Pago'}${ok ? '' : ' · no llegó'}${foto}</span><b>${p.amount ? money(p.amount) : ''}</b></div>`;
 }
+// Tarjeta «Compra»: el pedido y sus pagos juntos, con un solo estado grande
 function payCard(d) {
   if (isWa(d.contact)) return '';
-  const ps = d.payments || [];
-  const KN = { mercadopago: 'Mercado Pago', efectivo: 'efectivo', tarjeta: 'tarjeta', transferencia: 'transferencia' };
-  return `<div class="card blk" style="border-color:#2e9e5b"><h2>Pagos</h2>${paySummary(ps)}${ps.length ? '' : '<div class="small mute">Todavía sin pagos. Cuando mande el comprobante aparece aquí, o anótalo con el botón.</div>'}${ps.map((p) => {
-    if (String(p.id).startsWith('man:')) return `<div class="ord"><b>Pagó con ${esc(KN[p.kind] || p.kind)} · ${money(p.amount)}</b>${payLabel(p)}${p.ref ? `<div class="small">N° de operación: <b>${esc(p.ref)}</b></div>` : ''}<div class="small mute">Anotado a mano · ${dt(p.ts)}</div></div>`;
-    const when = dt(p.ts); const by = (d.twins || []).length && p.account_username ? ' · por ' + esc(acct(p.account_username)) : '';
-    if (p.kind === 'mercadopago') return `<div class="ord"><b style="color:#2e7d4f">Pagó con link de Mercado Pago${p.amount ? ' · ' + money(p.amount) : ''}</b>${payLabel(p)}<div class="small">N° de operación: <b>${esc(p.ref || p.id)}</b> · aprobado por Mercado Pago</div><div class="small mute">${when}${by}</div></div>`;
-    const st = p.status === 'confirmado' ? '<span style="color:#2e7d4f"><b>Confirmado: el pago llegó</b></span>' : p.status === 'no_llego' ? '<span style="color:var(--red)"><b>Marcado: el pago no llegó</b></span>' : '<b>Por revisar en el banco</b>';
-    return `<div class="ord"><b>Pagó con transferencia${p.amount ? ' · ' + money(p.amount) : ''}</b>${payLabel(p)}<div class="small">${st}</div>${p.proof ? `<a href="${esc(p.proof)}" target="_blank" rel="noopener"><img src="${esc(p.proof)}" alt="comprobante" style="max-width:100%;border-radius:8px;margin:6px 0"></a>` : ''}<div class="small mute">Comprobante recibido ${when}${by}</div>
-      ${p.status === 'por_revisar' ? `<div class="row" style="gap:6px;margin-top:6px"><button class="green" data-pok="${esc(p.id)}">Sí llegó</button><button class="sec" data-pno="${esc(p.id)}">No llegó</button></div>` : ''}</div>`;
-  }).join('')}<p></p><button class="sec" id="b-paynew">Registrar pago</button></div>`;
+  const admin = state.me && state.me.role === 'admin';
+  const ps = (d.payments || []).slice().sort((a, b) => a.ts - b.ts);
+  const vig = d.orders.filter((o) => !['anulado', 'rechazado'].includes(o.status)); const fuera = d.orders.filter((o) => ['anulado', 'rechazado'].includes(o.status));
+  const abiertos = vig.filter((o) => o.status !== 'pagado'); const ver = abiertos.length ? abiertos : vig.slice(0, 1); const antes = vig.filter((o) => !ver.includes(o));
+  const deOrden = (o) => ps.filter((p) => p.order_id === o.id); const suyos = new Set(vig.flatMap((o) => deOrden(o).map((p) => p.id)));
+  const sueltos = ps.filter((p) => !suyos.has(p.id));
+  const orden = (o) => {
+    const l = deOrden(o); const paid = l.filter((p) => p.status === 'aprobado' || p.status === 'confirmado').reduce((a, p) => a + (p.amount || 0), 0);
+    const est = o.status === 'pagado' || (o.total && paid >= o.total) ? '<div class="paysum full">✅ <b>Pagado completo</b></div>'
+      : paid ? `<div class="paysum part">🔵 Abonó <b>${money(paid)}</b> · falta <b>${money(o.total - paid)}</b></div>`
+      : `<div class="paysum part">${o.status === 'ofrecido' ? '⏳ Ofrecido, esperando respuesta' : o.status === 'por_revisar' ? '🧾 Pago por revisar' : '⏳ Todavía no paga'}</div>`;
+    return `<div class="compra"><div class="row"><b class="grow">${esc(o.items)}</b><b>${money(o.total)}</b></div>${(d.twins || []).length && o.account_username ? `<div class="small mute">${esc(acct(o.account_username))}</div>` : ''}${est}${l.map(payLine).join('')}${admin ? `<div class="right"><a href="#" class="small mute" data-anular="${esc(o.id)}">Anular pedido</a></div>` : ''}</div>`;
+  };
+  const linea = (o) => `<div class="payln"><span class="grow">${esc(o.items)}</span><span class="mute small">${o.status === 'pagado' ? 'Pagado' : o.status === 'anulado' ? 'Anulado' : 'No quiso'}</span><b>${money(o.total)}</b></div>`;
+  // Si todo está pagado no hay nada que anotar: el botón vuelve a aparecer al registrar otra compra
+  const puede = !vig.length || abiertos.length;
+  return `<div class="card blk"><h2>Compra</h2>${ver.map(orden).join('')}${!vig.length && !ps.length ? '<div class="small mute">Todavía no compra.</div>' : ''}${sueltos.length ? (vig.length ? '<div class="small mute" style="margin-top:8px">Otros pagos</div>' : paySummary(ps)) + sueltos.map(payLine).join('') : ''}
+    ${puede ? '<button class="sec" id="b-paynew" style="width:100%;margin-top:10px">Registrar pago</button>' : ''}
+    ${antes.length + fuera.length ? `<details class="small"><summary>Compras anteriores o anuladas (${antes.length + fuera.length})</summary>${antes.concat(fuera).map(linea).join('')}</details>` : ''}</div>`;
 }
 function payNewModal(d) {
   const prevDue = ((d.payments || []).find((p) => p.total_due) || {}).total_due;
@@ -524,20 +544,17 @@ function fichaPrompt(d) {
 }
 function renderSide(d) {
   const s = $('#side'); if (!s) return;
-  const st = { ofrecido: 'Ofrecido, esperando respuesta', no_pagado: 'No pagado', por_revisar: 'Pago por revisar', pagado: 'Pagado', rechazado: 'No quiso', anulado: 'Anulado' };
   const f = d.ficha; const falt = fichaFaltas(f);
-  s.innerHTML = `<div class="card blk"><h2>Ficha de la clienta</h2><div class="small mute">Usuario · le escribe a</div><div>${isWa(d.contact) ? esc('+' + waNum(d.contact)) + ' · WhatsApp' : esc(d.contact.username ? '@' + d.contact.username : '—') + ' · ' + esc(acct(d.contact.account_username))}</div>
-    ${f ? `<div class="small" style="margin-top:8px;white-space:pre-wrap">${esc(fichaTexto(f))}</div>` : '<p class="small mute">Todavía no tiene ficha con datos de envío.</p>'}
-    ${falt.length ? `<div class="warn" style="margin-top:6px">Para el preingreso falta: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green);font-weight:700;margin-top:6px">Datos listos para preingreso</div>'}
-    <div class="row" style="gap:6px;margin-top:8px">${f ? '<button class="sec" id="fcopy">Copiar ficha</button>' : ''}<button class="sec" id="fedit">${f ? 'Editar' : 'Crear ficha'}</button></div></div>`+`
-    ${fichaPrompt(d)}
+  s.innerHTML = `${d.openCase ? `<div class="card blk" style="border-color:var(--red)"><h2 style="color:var(--red)">Caso abierto</h2><div class="small">${esc(d.openCase.summary || '')}</div><p></p><button class="sec" id="gocase">Ver caso</button></div>` : ''}
     ${payCard(d)}
-    ${d.openCase ? `<div class="card blk" style="border-color:var(--red)"><h2 style="color:var(--red)">Caso abierto</h2><div class="small">${esc(d.openCase.summary || '')}</div><p></p><button class="sec" id="gocase">Ver caso</button></div>` : ''}
-    <div class="card blk"><h2>Pedidos</h2>${d.orders.length ? d.orders.map((o) => `<div class="ord"><b>${esc(o.items)}</b>${(d.twins || []).length && o.account_username ? `<div class="small mute">por ${esc(acctName(o.account_username))}</div>` : ''}<div class="row small"><span class="grow">${money(o.total)}</span><span class="chip">${st[o.status] || o.status}</span></div>${state.me && state.me.role === 'admin' && !['anulado', 'rechazado'].includes(o.status) ? `<button class="sec small" style="margin-top:4px;padding:3px 8px" data-anular="${esc(o.id)}">Anular (repetido o error)</button>` : ''}</div>`).join('') : '<div class="mute small">Sin pedidos</div>'}</div>`;
+    ${fichaPrompt(d)}
+    <div class="card blk"><h2>Datos de envío</h2>${f ? `<div><b>${esc(f.nombre || (d.contact.username ? '@' + d.contact.username : 'Sin nombre'))}</b></div>${falt.length ? `<div class="warn">Falta: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green);font-weight:700">✓ Datos completos</div>'}
+      <details class="small"${falt.length ? ' open' : ''}><summary>Ver datos</summary><div style="white-space:pre-wrap;margin-top:4px">${esc(fichaTexto(f))}</div></details>` : '<div class="small mute">Todavía no tiene ficha.</div>'}
+      <div class="row" style="gap:6px;margin-top:8px">${f ? '<button class="sec" id="fcopy">Copiar</button>' : ''}<button class="sec" id="fedit">${f ? 'Editar' : 'Crear ficha'}</button></div></div>`;
   if ($('#fcopy')) $('#fcopy').onclick = () => copy(fichaTexto(f));
   $('#fedit').onclick = () => clientModal(f || Object.assign({ usuario: d.contact.username || '', nombre: d.contact.name || '', red: isWa(d.contact) ? 'WhatsApp' : 'Instagram', telefono: isWa(d.contact) ? waNum(d.contact) : '' }, datosDesdeMensajes(d.messages)), () => openChat(d.contact.id, true));
   if ($('#b-paynew')) $('#b-paynew').onclick = () => payNewModal(d);
-  document.querySelectorAll('[data-anular]').forEach((b) => b.onclick = () => {
+  document.querySelectorAll('[data-anular]').forEach((b) => b.onclick = (ev) => { ev.preventDefault();
     const o = d.orders.find((x) => x.id === b.dataset.anular);
     modal(`<h2>¿Anular este pedido?</h2><p><b>${esc(o ? o.items : '')}</b> · ${money(o ? o.total : 0)}</p><p class="small mute">Úsalo si está repetido o se registró por error. En la planilla queda en gris como ANULADO.</p><div class="row"><button class="sec grow" id="cx">No</button><button class="grow" id="ok">Sí, anular</button></div>`, (w) => {
       $('#cx', w).onclick = () => w.remove();
