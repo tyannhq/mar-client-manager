@@ -1870,7 +1870,24 @@ async function api(req, env, ctx, url) {
     // seen: 0 nueva, 1 vista, 2 resuelta (las resueltas ya no se muestran)
     const rows = await env.DB.prepare('SELECT * FROM alerts WHERE seen < 2 ORDER BY ts DESC LIMIT 200').all();
     const tot = await env.DB.prepare('SELECT COUNT(*) AS n FROM alerts WHERE seen < 2').first();
-    return json({ alerts: rows.results || [], total: tot ? tot.n : 0 });
+    // A cada alerta se le busca su conversación (por el problema enlazado o por el @usuario del texto) para poder revisarla antes de resolver
+    const list = rows.results || [];
+    const names = new Set();
+    for (const al of list) { const m = String(al.text || '').match(/@([A-Za-z0-9._]+)/); if (m) { al._u = m[1].replace(/\.+$/, '').toLowerCase(); names.add(al._u); } }
+    const byU = {};
+    const arr = [...names];
+    for (let i = 0; i < arr.length; i += 50) {
+      const part = arr.slice(i, i + 50);
+      const rs = (await env.DB.prepare('SELECT id, LOWER(username) AS u FROM contacts WHERE LOWER(username) IN (' + part.map(() => '?').join(',') + ') AND ' + NOT_WA + ' ORDER BY last_msg_at').bind(...part).all()).results || [];
+      for (const r of rs) byU[r.u] = r.id; // queda el chat más reciente
+    }
+    for (const al of list) {
+      const mk = String(al.link || '').match(/^problemas:(.+)$/);
+      if (mk) { const k = await env.DB.prepare('SELECT contact_id FROM cases WHERE id = ?').bind(mk[1]).first(); if (k) al.contact_id = k.contact_id; }
+      if (!al.contact_id && al._u && byU[al._u]) al.contact_id = byU[al._u];
+      delete al._u;
+    }
+    return json({ alerts: list, total: tot ? tot.n : 0 });
   }
   const mAlDone = path.match(/^\/api\/alerts\/([^/]+)\/done$/);
   if (mAlDone && method === 'POST') {

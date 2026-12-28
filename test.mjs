@@ -552,3 +552,10 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const r2 = (await call('/api/alerts/todas/done', {})).d;
   ok(r2.total === 0 && (await call('/api/alerts')).d.alerts.length === 0 && (await call('/api/heartbeat', { active: true })).d.alerts === 0, '«marcar todas como resueltas» deja la lista vacía');
 }
+// ---- alertas: cada una trae su conversación para revisarla antes de resolver ----
+{
+  db.prepare("INSERT INTO contacts (id, account_id, username, last_msg_at) VALUES ('alc1', '17841', 'Cami.Alerta', ?)").run(Date.now());
+  db.prepare("INSERT INTO alerts (id, ts, kind, text, link) VALUES ('al-c1', ?, 'lento', '@cami.alerta lleva 2 h esperando respuesta', 'bandeja'), ('al-c2', ?, 'retiro', 'Retiro de hoy sin entregar', 'retiros')").run(Date.now(), Date.now());
+  const al = (await call('/api/alerts')).d.alerts;
+  ok(al.find((x) => x.id === 'al-c1').contact_id === 'alc1' && !al.find((x) => x.id === 'al-c2').contact_id, 'la alerta encuentra el chat de la clienta por su @usuario');
+}

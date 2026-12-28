@@ -941,12 +941,37 @@ async function viewAlerts() {
   const icon = { devolucion: '💸', lento: '🐢', problema: '🔴', pedido: '🛍️', pago: '🧾', pagado: '✅', riesgo: '⚠️', retiro: '📦' };
   state.alerts = d.total; paintBadges();
   $('#main').innerHTML = `<div class="row"><h1 class="grow">Alertas <span class="chip">${d.total} pendientes</span></h1>${d.alerts.length ? '<button class="sec" id="alltodo">✓ Marcar todas como resueltas</button>' : ''}</div>
-    <p class="small mute">Toca <b>✓ Resuelto</b> para sacar una alerta de la lista. Si tocas el texto, se abre y también queda resuelta.</p>
+    <p class="small mute">Toca una alerta para <b>ver la conversación</b> y decidir si está resuelta. O toca <b>✓ Resuelto</b> para sacarla directo de la lista.</p>
     <div class="card" style="padding:0">${d.alerts.map((a) => `<div class="alert ${a.seen ? '' : 'new'}" data-id="${a.id}"><div class="row"><span>${icon[a.kind] || '•'}</span><span class="grow al-open" data-l="${esc(a.link)}" style="cursor:pointer">${esc(a.text)}</span><span class="small mute">${dt(a.ts)}</span><button class="al-ok" data-id="${a.id}" style="background:var(--green);white-space:nowrap">✓ Resuelto</button></div></div>`).join('') || '<div class="empty">🎉 No hay alertas pendientes</div>'}</div>`;
   const done = async (id, row) => { const r = await api('/api/alerts/' + id + '/done', {}); state.alerts = r.total; paintBadges(); return r; };
   document.querySelectorAll('.al-ok').forEach((b) => b.onclick = async () => { b.disabled = true; const r = await done(b.dataset.id); const row = b.closest('.alert'); row.remove(); const ch = document.querySelector('h1 .chip'); if (ch) ch.textContent = r.total + ' pendientes'; if (!document.querySelector('.alert')) viewAlerts(); });
   if ($('#alltodo')) $('#alltodo').onclick = () => modal(`<h2>¿Marcar las ${d.total} alertas como resueltas?</h2><p>Se van a sacar todas de la lista.</p><div class="row" style="justify-content:flex-end"><button class="ghost" id="mno">No</button><button id="msi">Sí, limpiar todas</button></div>`, (m) => { m.querySelector('#mno').onclick = () => m.remove(); m.querySelector('#msi').onclick = async () => { await done('todas'); m.remove(); viewAlerts(); }; });
-  document.querySelectorAll('.al-open').forEach((a) => a.onclick = async () => { const [v, id] = (a.dataset.l || '').split(':'); await done(a.closest('.alert').dataset.id); if (!v) return viewAlerts(); go(a.dataset.l); });
+  // Al tocar una alerta se ve la conversación ahí mismo, para decidir si está resuelta o no
+  const NOMBRE = { bandeja: 'la Bandeja', pedidos: 'Pedidos', problemas: 'Problemas', retiros: 'Retiros', devoluciones: 'Devoluciones' };
+  document.querySelectorAll('.al-open').forEach((el) => el.onclick = async () => {
+    const a = d.alerts.find((x) => x.id === el.closest('.alert').dataset.id); if (!a) return;
+    const sec = String(a.link || '').split(':')[0];
+    let conv = '<div class="empty">Esta alerta no tiene una conversación asociada.</div>', who = '';
+    if (a.contact_id) {
+      try {
+        const c = await api('/api/contacts/' + encodeURIComponent(a.contact_id) + '?visto=0');
+        who = c.contact.username ? '@' + c.contact.username : (c.contact.name || '');
+        conv = c.messages.slice(-40).map((m) => { let img = ''; try { const at = m.attachment ? JSON.parse(m.attachment) : null; if (at && at.url && at.type === 'image') img = `<img src="${esc(at.url)}">`; } catch (e) {}
+          return `<div class="m ${m.direction === 'in' ? 'in' : 'out'}${m.sent_by === 'auto' ? ' auto' : ''}">${img}${esc(m.text || '')}<div class="meta">${dt(m.ts)}</div></div>`; }).join('') || '<div class="empty">Sin mensajes</div>';
+      } catch (e) { conv = '<div class="empty">No se pudo cargar la conversación.</div>'; }
+    }
+    modal(`<h2>${icon[a.kind] || '•'} ${esc(a.text)}</h2>${who ? `<p class="small mute">Conversación con ${esc(who)}</p>` : ''}
+      <div class="msgs" id="alconv" style="max-height:50vh;border:1px solid var(--line);border-radius:12px">${conv}</div>
+      <p style="margin:14px 0 8px"><b>¿Este caso ya está resuelto?</b></p>
+      <div class="row" style="flex-wrap:wrap;gap:8px"><button id="alsi" style="background:var(--green)">✓ Sí, resuelto</button><button class="sec" id="alno">No, dejar pendiente</button><span class="grow"></span>${a.contact_id ? '<button class="ghost" id="alchat">Abrir chat para responder</button>' : (NOMBRE[sec] ? `<button class="ghost" id="algo">Ir a ${NOMBRE[sec]}</button>` : '')}</div>`, (m) => {
+      m.querySelector('.card').style.cssText += ';width:680px;max-width:96vw';
+      const cv = m.querySelector('#alconv'); cv.scrollTop = cv.scrollHeight;
+      m.querySelector('#alsi').onclick = async () => { await done(a.id); m.remove(); viewAlerts(); };
+      m.querySelector('#alno').onclick = () => m.remove();
+      if (m.querySelector('#alchat')) m.querySelector('#alchat').onclick = () => { m.remove(); go('bandeja:' + a.contact_id); };
+      if (m.querySelector('#algo')) m.querySelector('#algo').onclick = () => { m.remove(); go(a.link); };
+    });
+  });
 }
 
 // ---------- AJUSTES (solo Mar) ----------
