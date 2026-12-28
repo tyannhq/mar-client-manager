@@ -616,3 +616,9 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const m2 = await call('/api/contacts/pd2/payment', { kind: 'transferencia', amount: '50000', total: '100000', order_id: 'pdm' });
   ok(m1.s === 200 && n("SELECT status AS s FROM orders WHERE id = 'pdm'").s === 'pagado' && m2.s === 409, 'la segunda mitad completa el pedido; una tercera vez se rechaza');
 }
+// ---- etiqueta de la bandeja: compra completa vs abono ----
+{
+  const ls = (await call('/api/contacts?filter=todos&canal=instagram&acc=&q=')).d.contacts;
+  const de = (id) => (ls.find((c) => c.id === id) || {}).buy;
+  ok(de('pd1') === 'pagado|135000|135000' && de('pd2') === 'pagado|100000|100000', 'la bandeja recibe el total pagado de la compra, no solo el último pago: ' + de('pd1'));
+}

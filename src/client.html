@@ -320,7 +320,7 @@ async function loadList() {
   const d = await api('/api/contacts?filter=' + state.filter + '&canal=' + state.canal + '&acc=' + encodeURIComponent(state.canal === 'instagram' ? state.acc : '') + '&q=' + encodeURIComponent(state.q));
   const el = $('#items'); if (!el) return;
   el.innerHTML = d.contacts.length ? d.contacts.map((c) => `<div class="item ${c.id === state.contactId ? 'on' : ''}" data-id="${esc(c.id)}">
-    <div class="row"><span class="u grow">${esc(isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta')))}${payChip(c.last_pay)}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
+    <div class="row"><span class="u grow">${esc(isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta')))}${payChip(c.last_pay, c.buy, c.paid_sum)}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
     <div class="row" style="gap:5px;margin:3px 0">${isWa(c) ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">${esc(acct(c.account_username))}</span>`}${c.other_account ? `<span class="chip both" title="También tiene chat con ${esc(acctName(c.other_account))}">Dos cuentas · reciente: ${esc(acctName((c.other_last_msg_at || 0) > (c.last_msg_at || 0) ? c.other_account : c.account_username))}</span>` : ''}${c.tag ? `<span class="chip ${c.tag}">${TAGS[c.tag] || c.tag}</span>` : ''}</div>
     <div class="t">${esc(c.last_text || '')}</div>${c.waiting_since ? `<div class="wait">Esperando respuesta hace ${ago(c.waiting_since)}</div>` : ''}</div>`).join('') : '<div class="empty">No hay conversaciones aquí</div>';
   el.querySelectorAll('.item').forEach((i) => i.onclick = () => { state.contactId = i.dataset.id; el.querySelectorAll('.item').forEach((x) => x.classList.toggle('on', x === i)); openChat(i.dataset.id, true); });
@@ -449,14 +449,21 @@ function msgHtml(m, wa) {
   const by = m.direction === 'out' ? (m.sent_by === 'auto' ? 'Automático' : m.sent_by === 'app' ? (wa ? 'Desde WhatsApp' : 'Desde la app de Instagram') : (m.user_name || '')) : '';
   return `<div class="m ${m.direction} ${m.sent_by === 'auto' ? 'auto' : ''}">${att}${esc(att && /^\[/.test(m.text) ? '' : m.text)}<div class="meta">${hm(m.ts)}${by ? ' · ' + esc(by) : ''}${m.response_secs != null ? ' · respondió en ' + dur(m.response_secs) : ''}</div></div>`;
 }
-// Aviso de pago al lado del nombre
-function payChip(lp) {
+// Aviso de pago al lado del nombre. Mira la compra completa (no solo el último pago): «Abonó» sale únicamente mientras falte plata.
+function payChip(lp, buy, sum) {
+  const [k, st, , due] = String(lp || '').split('|');
+  const [ost, total, paid] = String(buy || '').split('|');
+  const listo = ' <span class="chip paid">✅ Pago completo</span>', abono = ' <span class="chip pending">🔵 Abonó</span>', rev = ' <span class="chip pending">🧾 Mandó comprobante · revisar</span>';
+  if (buy) {
+    if (ost === 'pagado' || (Number(total) && Number(paid) >= Number(total))) return lp ? listo : '';
+    if (st === 'por_revisar') return rev;
+    if (Number(paid) > 0) return abono;
+  }
   if (!lp) return '';
-  const [k, st, am, due] = String(lp).split('|');
   if (st === 'no_llego') return ' <span class="chip problema">Pago no llegó</span>';
-  if ((st === 'aprobado' || st === 'confirmado') && Number(due) && Number(am) < Number(due)) return ' <span class="chip pending">🟡 Abonó · ' + (k === 'mercadopago' ? 'Mercado Pago' : 'transferencia') + '</span>';
-  if (k === 'mercadopago') return ' <span class="chip paid">💰 Pagó · Mercado Pago</span>';
-  return st === 'confirmado' ? ' <span class="chip paid">💰 Pagó · transferencia</span>' : ' <span class="chip pending">🧾 Mandó comprobante · revisar</span>';
+  if (st === 'por_revisar') return rev;
+  if (buy) return '';
+  return Number(due) && Number(sum) < Number(due) ? abono : listo;
 }
 // Resumen: total de la compra, cuánto se ha pagado y cuánto falta (abonos)
 function paySummary(ps) {
