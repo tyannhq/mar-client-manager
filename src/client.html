@@ -2,8 +2,15 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MAR CLIENT MANAGER</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icono-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="APIMar">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#c2527a">
+<title>APIMar</title>
 <style>
 :root{--bg:#faf7f5;--card:#fff;--ink:#2b2226;--mute:#8a7f84;--line:#eee5e8;--rose:#c2547a;--rose2:#f8e4ec;--green:#2f8f5b;--green2:#e3f4ea;--amber:#b7791f;--amber2:#fdf1dc;--red:#c0392b;--red2:#fbe3e0;--blue:#3867d6;--blue2:#e6edfb}
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
@@ -43,8 +50,17 @@ h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:0 0 10px}
 .m img{max-width:220px;border-radius:8px;display:block}
 .compose{border-top:1px solid var(--line);padding:10px;display:flex;gap:8px}.compose textarea{height:44px}
 .actions{display:flex;gap:6px;flex-wrap:wrap;padding:0 10px 10px}
+.canal{display:flex;gap:6px;padding:12px 12px 0}.canal button{flex:1;background:#f5f0f2;color:var(--ink);font-weight:600}.canal button.on.ig{background:var(--rose);color:#fff}.canal button.on.wsp{background:var(--green);color:#fff}
+.wsp-reply{border-top:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.paysum{padding:8px 10px;border-radius:10px;margin-bottom:8px;font-size:14px}.paysum.full{background:#d9f2e3;color:#1f6b43}.paysum.part{background:#fff3cd;color:#5c4300}
+.chip.paid{background:#d9f2e3;color:#1f6b43}
+.chip.pending{background:#fff3cd;color:#7a5600}
+.chip.both{background:#fff3cd;color:#7a5600}
+.twin{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:8px;padding:8px 10px;border-radius:10px;background:#fff3cd;color:#5c4300;font-size:13px}
+a.btn-wsp{display:inline-block;background:#25a244;color:#fff;font-weight:700;border-radius:10px;padding:10px 16px;text-decoration:none}
+a.btn-ig{display:inline-block;background:var(--pink,#c2557a);color:#fff;font-weight:700;border-radius:10px;padding:10px 16px;text-decoration:none}
 .side{overflow:auto}.side .blk{margin-bottom:14px}
-.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.cols{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
 .col h2{display:flex;justify-content:space-between}.ord{border:1px solid var(--line);border-radius:12px;padding:11px;margin-bottom:9px;background:#fff}
 .ord.risk{border-color:var(--red);background:#fff8f7}
 .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}.kpi .v{font-size:24px;font-weight:800}.kpi .l{font-size:12px;color:var(--mute)}
@@ -53,7 +69,7 @@ h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:0 0 10px}
 .ev{border-left:3px solid var(--rose2);padding:2px 0 10px 12px;margin-left:4px}.ev b{display:block}
 .alert{padding:10px 12px;border-bottom:1px solid var(--line)}.alert.new{background:#fff9fb}
 .modal{position:fixed;inset:0;background:rgba(40,25,30,.35);display:flex;align-items:center;justify-content:center;z-index:9}
-.modal .card{width:420px;max-width:92vw}
+.modal .card{width:420px;max-width:92vw;max-height:90vh;overflow:auto}
 .toast{position:fixed;bottom:20px;right:20px;background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;z-index:10}
 .login{max-width:360px;margin:12vh auto}
 table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;font-size:13px}
@@ -75,10 +91,29 @@ table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px so
 .task .go{color:var(--rose);font-weight:700;font-size:12px;white-space:nowrap}
 .av{display:flex;gap:10px;align-items:center;padding:11px 12px;border-radius:12px;margin-bottom:8px;cursor:pointer;font-weight:500}.av.rojo{background:var(--red2);color:#8f2a20}.av.amarillo{background:var(--amber2);color:#7d5412}.av i{width:10px;height:10px;border-radius:50%;flex:none}.av.rojo i{background:var(--red);animation:pulse 1.4s infinite}.av.amarillo i{background:#e0a030}
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(192,57,43,.5)}100%{box-shadow:0 0 0 9px rgba(192,57,43,0)}}
+.notis{position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(40,0,0,.35)}
+.notibox{background:#d92d2d;color:#fff;border-radius:22px;box-shadow:0 20px 60px rgba(0,0,0,.45);width:560px;max-width:100%;max-height:86vh;overflow:auto;padding:22px;animation:notiin .25s ease-out}
+@keyframes notiin{from{transform:scale(.85);opacity:0}to{transform:scale(1);opacity:1}}
+.notibox h2{font-size:26px;margin:0 0 14px;text-align:center;letter-spacing:.3px}
+.noti{background:#fff;color:var(--ink);border-radius:14px;padding:14px 16px;margin-top:10px;cursor:pointer}
+.noti b{display:block;font-size:20px}.noti .cat{display:inline-block;font-size:15px;font-weight:700;border-radius:20px;padding:4px 12px;margin:8px 0;color:#fff}
+.noti .tx{font-size:16px;color:var(--ink);overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.noti .ab{margin-top:10px;width:100%;font-size:16px;padding:10px}
+.notibox .cl{display:block;width:100%;margin-top:14px;background:transparent;border:2px solid #fff;color:#fff;font-size:16px;padding:10px}
+.pasos{margin:10px 0 4px}.paso{display:flex;gap:8px;align-items:center;font-size:13px;min-height:30px;position:relative;color:var(--mute)}.paso.ok{color:var(--ink)}
+.paso i{width:20px;height:20px;border-radius:50%;border:2px solid var(--line);background:#fff;font-style:normal;font-weight:800;font-size:13px;display:grid;place-items:center;flex:none;z-index:1}.paso.ok i{background:var(--green);border-color:var(--green);color:#fff}
+.paso+.paso:before{content:"";position:absolute;left:9px;top:-10px;height:16px;width:2px;background:var(--line)}.paso.ok+.paso.ok:before{background:var(--green)}.paso button{padding:3px 12px;font-size:12px}
+.animo{font-weight:800;margin:6px 0;padding:6px 10px;border-radius:8px}.animo.molesta{background:var(--red2);color:var(--red)}.animo.contenta{background:var(--green2);color:var(--green)}
+.leer{margin-top:6px;padding:5px 12px;font-size:13px}.leido{margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.75);color:var(--ink);white-space:pre-wrap;max-width:320px}
+.pushc{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px;border-color:var(--red)}.pushl{margin:0 4px 14px}
+.payln{display:flex;gap:8px;align-items:center;font-size:13px;padding:5px 0;border-bottom:1px solid var(--line)}.payln>span:first-child:not(.grow){color:var(--green);white-space:nowrap}
+.payrev{background:var(--amber2);border-radius:10px;padding:10px;margin-top:8px}.payrev img{max-height:140px;max-width:100%;border-radius:8px;display:block;margin:6px 0}
+.compra+.compra{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}.compra .paysum{margin:8px 0 4px}.right{text-align:right;margin-top:6px}
+.side details{margin-top:8px}.side summary{cursor:pointer;color:var(--mute)}
 .banner{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 18px;border-radius:14px;z-index:11;box-shadow:0 8px 30px rgba(0,0,0,.25);cursor:pointer;max-width:90vw}
 @media(max-width:900px){.hero{grid-template-columns:1fr;justify-items:center;text-align:center}.hgrid{grid-template-columns:1fr}.pills{justify-content:center}}
 @media(max-width:1100px){.inbox{grid-template-columns:280px 1fr}.side{display:none}.cols{grid-template-columns:1fr}}
-@media(max-width:760px){.app{grid-template-columns:1fr}nav{flex-direction:row;overflow:auto;padding:8px}nav .brand,nav .who,nav .sp{display:none}.inbox{grid-template-columns:1fr;height:auto}}
+@media(max-width:760px){.app{grid-template-columns:1fr}nav{flex-direction:row;overflow:auto;padding:8px}nav{padding-top:calc(8px + env(safe-area-inset-top))}nav a{white-space:nowrap}main{padding:14px 12px}nav .brand,nav .who,nav .sp{display:none}.inbox{grid-template-columns:1fr;height:auto}}
 </style>
 </head>
 <body>
@@ -93,33 +128,70 @@ const ago = (ts) => { const m = Math.round((Date.now() - ts) / 60000); if (m < 1
 const dur = (s) => { if (s == null) return '—'; if (s < 60) return s + ' s'; const m = Math.round(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; };
 const mins = (m) => Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
 const TAGS = { pregunta: 'Pregunta de producto', compra: 'Quiere comprar', pago: 'Pagó', problema: 'Problema', mayorista: 'Mayorista' };
-const acct = (u) => u ? '@' + u : 'Instagram';
+const ACCT_NAMES = { fashionistbymar: 'Fashionist by Mar', fashionstorevr: 'Fashion Store VR' };
+const acct = (u) => (u ? '@' + u : 'Instagram'); // solo el usuario de Instagram al que le escriben (pedido por Mar)
+const acctName = acct;
+const isWa = (c) => !!c && (c.platform === 'whatsapp' || String(c.id || '').startsWith('wa:'));
+const waNum = (c) => String((c && (c.phone || String(c.id || '').replace(/^wa:/, ''))) || '').replace(/[^0-9]/g, '');
+const waWho = (c) => c.name ? c.name + ' · +' + waNum(c) : '+' + waNum(c);
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (r.status === 401 && !path.includes('login')) { state.me = null; render(); throw new Error('Sesión cerrada'); }
-  if (!r.ok) throw new Error(d.error || 'Error');
+  if (!r.ok) { throw new Error(d.error || 'Error'); }
   return d;
 }
-function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 3200); }
+// Guarda un pago una sola vez: el botón queda apagado mientras se guarda (dos toques seguidos no anotan dos pagos)
+async function guardarPago(btn, cid, datos) {
+  if (btn.disabled) return false; btn.disabled = true;
+  try { await api('/api/contacts/' + encodeURIComponent(cid) + '/payment', datos); return true; }
+  catch (e) { btn.disabled = false; throw e; }
+}
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), Math.max(3200, String(t).length * 65)); }
 function modal(html, onMount) {
   const w = document.createElement('div'); w.className = 'modal'; w.innerHTML = '<div class="card">' + html + '</div>';
   w.addEventListener('click', (e) => { if (e.target === w) w.remove(); });
   document.body.appendChild(w); onMount && onMount(w); return w;
 }
 
-const state = { me: null, view: 'inicio', filter: 'todos', q: '', contactId: null, alerts: 0, waiting: 0, caseId: null, range: 'hoy' };
+const state = { me: null, view: 'inicio', filter: 'todos', acc: '', q: '', contactId: null, canal: 'instagram', alerts: 0, waiting: 0, caseId: null, range: 'hoy' };
 
 // ---------- registro de actividad ----------
 let lastInput = Date.now();
 ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach((e) => addEventListener(e, () => { lastInput = Date.now(); }, { passive: true }));
+let beatN = 0, msgCursor = null;
+// Categoría de cada mensaje nuevo: texto y color de la notificación
+const CATS = { problema: ['⚠️ Problema', '#d64545'], recibido: ['📦 Avisa que recibió su pedido', '#2e9e6b'], foto: ['📷 Mandó una foto (¿comprobante?)', '#2f7fd1'], pago: ['💰 Pago o transferencia', '#2f7fd1'], datos: ['📝 Datos de envío', '#8a5cc7'], envio: ['🚚 Pregunta por su envío', '#d98a1f'], compra: ['🛍️ Quiere comprar', '#c2527a'], retiro: ['🏬 Retiro en tienda', '#5a7d8c'], pregunta: ['❓ Pregunta', '#6b7280'], archivo: ['📎 Mandó un archivo', '#6b7280'], mensaje: ['💬 Mensaje', '#6b7280'] };
+function notiMsg(n) {
+  const quien = n.username ? '@' + n.username : (n.name || 'una clienta'); const c = CATS[n.cat] || CATS.mensaje;
+  // Si ya tiene ese chat abierto y a la vista, no hace falta avisar
+  if (state.view === 'bandeja' && state.contactId === n.id && document.visibilityState === 'visible') return false;
+  // Aviso grande, rojo, al centro de la pantalla. Se queda hasta que se abre el chat o se cierra.
+  let box = $('#notis');
+  if (!box) { box = document.createElement('div'); box.id = 'notis'; box.className = 'notis'; box.innerHTML = '<div class="notibox"><h2></h2><div id="notil"></div><button class="cl">Cerrar</button></div>'; document.body.appendChild(box);
+    box.onclick = (e) => { if (e.target === box || e.target.classList.contains('cl')) box.remove(); }; }
+  const list = box.querySelector('#notil');
+  [...list.children].forEach((x) => { if (x.dataset.cid === n.id) x.remove(); }); // un solo aviso por clienta: el más nuevo
+  const d = document.createElement('div'); d.className = 'noti'; d.dataset.cid = n.id;
+  d.innerHTML = `<b>${esc(quien)}</b>${ANIMO[n.mood] ? `<div class="animo ${n.mood}">${n.mood === 'molesta' ? '😡 VIENE MOLESTA' : '😊 VIENE CONTENTA'}</div>` : ''}<span class="cat" style="background:${c[1]}">${c[0]}</span><div class="tx">${esc(n.transcript ? '🎤 ' + n.transcript : n.text || '')}</div><div class="small mute">${esc(acct(n.account))}</div><button class="ab">Abrir chat</button>`;
+  d.onclick = () => { d.remove(); if (!list.children.length) box.remove(); else head(); go('bandeja:' + n.id); };
+  list.prepend(d); while (list.children.length > 6) list.lastChild.remove();
+  const head = () => { const k = list.children.length; box.querySelector('h2').textContent = k > 1 ? '🔔 ' + k + ' MENSAJES NUEVOS' : '🔔 NUEVO MENSAJE'; }; head();
+  if (window.Notification && Notification.permission === 'granted' && pushSt !== 'on' && document.visibilityState !== 'visible') { try { const nt = new Notification('Nuevo mensaje de ' + quien, { body: c[0] + '\n' + (n.text || ''), tag: 'm' + n.id }); nt.onclick = () => { window.focus(); go('bandeja:' + n.id); }; } catch (e) {} }
+  return true;
+}
 async function beat() {
   if (!state.me) return;
+  if (document.hidden && (beatN++ % 2)) return; // con la pestaña escondida, cada 30 segundos
   const active = document.visibilityState === 'visible' && Date.now() - lastInput < 90000;
-  try { const d = await api('/api/heartbeat', { active }); state.alerts = d.alerts; state.waiting = d.waiting; paintBadges(); } catch (e) {}
+  try {
+    const d = await api('/api/heartbeat', { active, cursor: msgCursor }); state.alerts = d.alerts; state.waiting = d.waiting; paintBadges();
+    if (d.cursor != null) msgCursor = d.cursor;
+    if ((d.news || []).map(notiMsg).some(Boolean)) beep();
+  } catch (e) {}
 }
-setInterval(beat, 30000);
+setInterval(beat, 15000);
 document.addEventListener('visibilitychange', beat);
 
 // ---------- arranque ----------
@@ -131,7 +203,48 @@ async function start() {
   }
   const h = location.hash.replace('#', '').split('?')[0];
   if (h) state.view = h;
-  render(); beat();
+  const chat = new URLSearchParams(location.search).get('chat');
+  if (chat) { history.replaceState(null, '', '/'); go('bandeja:' + chat); } else render();
+  beat(); pushEstado(true);
+}
+
+// ---------- avisos con la app cerrada (Web Push) ----------
+let pushSt = ''; // '' sin saber · 'no' no se puede · 'icono' iPhone abierto en Safari · 'bloq' · 'off' · 'on'
+const esCel = /iPhone|iPad|Android/i.test(navigator.userAgent); const equipo = esCel ? 'este teléfono' : 'este computador';
+if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); navigator.serviceWorker.addEventListener('message', (e) => { if (state.me && e.data && e.data.abrir) go('bandeja:' + e.data.abrir); }); }
+async function pushSub() { const r = await navigator.serviceWorker.ready; return r.pushManager.getSubscription(); }
+const pushGuardar = (sub) => api('/api/push/subscribe', { ...sub.toJSON(), device: (navigator.userAgent.match(/iPhone|iPad|Android|Macintosh|Windows/) || ['Otro'])[0] });
+async function pushEstado(guardar) {
+  try {
+    if (!('serviceWorker' in navigator && 'PushManager' in window && window.Notification)) pushSt = /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone ? 'icono' : 'no';
+    else if (Notification.permission === 'denied') pushSt = 'bloq';
+    else { const s = await pushSub(); pushSt = s && Notification.permission === 'granted' ? 'on' : 'off'; if (s && guardar && state.me) await pushGuardar(s); }
+  } catch (e) { /* se intenta la próxima vez */ }
+  pintaPush();
+}
+async function pushActivar() {
+  const permiso = await Notification.requestPermission(); // tiene que ser lo primero después del toque (regla del iPhone)
+  if (permiso !== 'granted') { await pushEstado(); toast('No diste permiso para los avisos'); return; }
+  const { key } = await api('/api/push/key'); if (!key) throw new Error('Los avisos todavía no están configurados');
+  const k = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const r = await navigator.serviceWorker.ready;
+  const sub = await r.pushManager.getSubscription() || await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: k });
+  await pushGuardar(sub); await pushEstado(); await api('/api/push/test', { endpoint: sub.endpoint }); toast('Avisos activados: te mandé uno de prueba');
+}
+async function pushApagar() { const s = await pushSub(); if (s) { await api('/api/push/unsubscribe', { endpoint: s.endpoint }).catch(() => {}); await s.unsubscribe(); } await pushEstado(); }
+function pushHtml() {
+  if (pushSt === 'off') return `<div class="card pushc"><div class="grow"><b>🔔 Avisos con la app cerrada</b><div class="small mute">Te avisa en ${equipo} cuando llega un mensaje de Instagram.</div></div><button class="red" id="pu-on">Activar avisos</button></div>`;
+  if (pushSt === 'icono') return '<div class="card pushc"><div><b>🔔 Avisos en el iPhone</b><div class="small mute">Para activarlos, abre APIMar desde el ícono de tu pantalla de inicio (no desde Safari).</div></div></div>';
+  if (pushSt === 'bloq') return `<div class="card pushc"><div><b>🔕 Los avisos están bloqueados</b><div class="small mute">${esCel ? 'En el teléfono entra a Ajustes › Notificaciones › APIMar y activa «Permitir notificaciones».' : 'Toca el candado al lado de la dirección de la página y permite las notificaciones.'}</div></div></div>`;
+  if (pushSt === 'on') return `<div class="small mute pushl">🔔 Avisos activados en ${equipo} · <a href="#" id="pu-test">Probar</a> · <a href="#" id="pu-off">Apagar</a></div>`;
+  return '';
+}
+function pintaPush() {
+  const c = $('#pushc'); if (!c) return; c.innerHTML = pushHtml();
+  const on = $('#pu-on'), t = $('#pu-test'), off = $('#pu-off');
+  if (on) on.onclick = async () => { on.disabled = true; try { await pushActivar(); } catch (e) { toast(e.message); on.disabled = false; } };
+  if (t) t.onclick = async (e) => { e.preventDefault(); try { const s = await pushSub(); await api('/api/push/test', { endpoint: s && s.endpoint }); toast('Te mandé un aviso de prueba'); } catch (x) { toast(x.message); } };
+  if (off) off.onclick = async (e) => { e.preventDefault(); try { await pushApagar(); toast('Avisos apagados en ' + equipo); } catch (x) { toast(x.message); } };
 }
 
 function renderSetup() {
@@ -144,7 +257,7 @@ function renderSetup() {
   };
 }
 function renderLogin() {
-  $('#root').innerHTML = `<div class="login card"><h1>MAR CLIENT MANAGER</h1>
+  $('#root').innerHTML = `<div class="login card"><h1>APIMar</h1>
   <label>Usuario</label><input id="u" autocomplete="username"><label>Contraseña</label><input id="p" type="password" autocomplete="current-password">
   <p></p><button id="go" style="width:100%">Entrar</button><p id="err" class="small" style="color:var(--red)"></p></div>`;
   const go = async () => { try { await api('/api/login', { username: $('#u').value, password: $('#p').value }); start(); } catch (e) { $('#err').textContent = e.message; } };
@@ -156,13 +269,14 @@ function render() {
   const admin = state.me.role === 'admin';
   const links = [['inicio', 'Mi día'], ['bandeja', 'Bandeja'], ['clientas', 'Clientas'], ['pedidos', 'Pedidos'], ['problemas', 'Problemas'], ['retiros', 'Retiros'], ['devoluciones', 'Devoluciones']];
   if (admin) links.push(['equipo', 'Panel del equipo'], ['alertas', 'Alertas'], ['ajustes', 'Ajustes']);
-  $('#root').innerHTML = `<div class="app"><nav><div class="brand">MAR CLIENT MANAGER</div>
+  links.push(['asistente', '🤖 Asistente']);
+  $('#root').innerHTML = `<div class="app"><nav><div class="brand">APIMar</div>
     ${links.map(([k, l]) => `<a href="#${k}" data-v="${k}" class="${state.view === k ? 'on' : ''}">${l}<span id="b-${k}"></span></a>`).join('')}
     <div class="sp"></div><div class="who">${esc(state.me.name)} · ${admin ? 'Administradora' : 'Equipo'}</div><a href="#" id="out">Cerrar sesión</a></nav><main id="main"></main></div>`;
   document.querySelectorAll('nav a[data-v]').forEach((a) => a.onclick = (e) => { e.preventDefault(); state.view = a.dataset.v; location.hash = state.view; render(); });
-  $('#out').onclick = async (e) => { e.preventDefault(); await api('/api/logout', {}); state.me = null; renderLogin(); };
+  $('#out').onclick = async (e) => { e.preventDefault(); try { if (pushSt === 'on') await pushApagar(); } catch (x) { /* igual se cierra */ } await api('/api/logout', {}); state.me = null; renderLogin(); };
   paintBadges();
-  const v = { inicio: viewHome, bandeja: viewInbox, pedidos: viewOrders, problemas: viewCases, retiros: viewPickups, devoluciones: viewRefunds, clientas: viewClients, equipo: viewTeam, alertas: viewAlerts, ajustes: viewSettings }[state.view] || viewHome;
+  const v = { inicio: viewHome, bandeja: viewInbox, pedidos: viewOrders, problemas: viewCases, retiros: viewPickups, devoluciones: viewRefunds, clientas: viewClients, equipo: viewTeam, alertas: viewAlerts, ajustes: viewSettings, asistente: viewAssistant }[state.view] || viewHome;
   if (!admin && ['equipo', 'alertas', 'ajustes'].includes(state.view)) { state.view = 'bandeja'; return render(); }
   v();
 }
@@ -175,16 +289,16 @@ function paintBadges() {
 // ---------- MI DÍA (inicio) ----------
 let homeTimer, seenAvisos = null;
 function beep() { try { const a = new (window.AudioContext || window.webkitAudioContext)(); const o = a.createOscillator(); const g = a.createGain(); o.connect(g); g.connect(a.destination); o.frequency.value = 880; g.gain.setValueAtTime(0.08, a.currentTime); g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + 0.35); o.start(); o.stop(a.currentTime + 0.36); } catch (e) {} }
-function go(link) { const [v, id] = String(link || '').split(':'); if (!v) return; if (v === 'bandeja' && id) state.contactId = id; if (v === 'problemas' && id) state.caseId = id; state.view = v; location.hash = v; render(); }
+function go(link) { const [v, id] = String(link || '').split(':'); if (!v) return; if (v === 'bandeja' && id) { state.contactId = id; state.canal = id.startsWith('wa:') ? 'whatsapp' : 'instagram'; } if (v === 'problemas' && id) state.caseId = id; state.view = v; location.hash = v; render(); }
 function banner(a) { const d = document.createElement('div'); d.className = 'banner'; d.textContent = '⏰ ' + a.text; d.onclick = () => { d.remove(); go(a.link); }; document.body.appendChild(d); setTimeout(() => d.remove(), 9000); }
 async function checkAvisos(d) {
   const ids = d.avisos.map((a) => a.id);
-  if (seenAvisos) { const nuevos = d.avisos.filter((a) => !seenAvisos.includes(a.id)); if (nuevos.length) { beep(); banner(nuevos[0]); if (window.Notification && Notification.permission === 'granted' && document.visibilityState !== 'visible') { try { new Notification('MAR CLIENT MANAGER', { body: nuevos[0].text }); } catch (e) {} } } }
-  seenAvisos = ids; document.title = (d.avisos.length ? '(' + d.avisos.length + ') ' : '') + 'MAR CLIENT MANAGER';
+  if (seenAvisos) { const nuevos = d.avisos.filter((a) => !seenAvisos.includes(a.id)); if (nuevos.length) { beep(); banner(nuevos[0]); if (window.Notification && Notification.permission === 'granted' && document.visibilityState !== 'visible') { try { new Notification('APIMar', { body: nuevos[0].text }); } catch (e) {} } } }
+  seenAvisos = ids; document.title = (d.avisos.length ? '(' + d.avisos.length + ') ' : '') + 'APIMar';
   const b = $('#b-inicio'); if (b) b.innerHTML = d.avisos.length ? `<span class="badge">${d.avisos.length}</span>` : '';
 }
 // revisa avisos aunque la persona esté en otra pantalla
-setInterval(async () => { if (state.me && state.view !== 'inicio') { try { checkAvisos(await api('/api/home')); } catch (e) {} } }, 60000);
+setInterval(async () => { if (state.me && state.view !== 'inicio' && !document.hidden) { try { checkAvisos(await api('/api/home')); } catch (e) {} } }, 60000);
 async function viewHome() {
   clearInterval(homeTimer);
   $('#main').innerHTML = '<div class="home" id="home"><div class="empty">Cargando tu día…</div></div>';
@@ -198,7 +312,7 @@ async function viewHome() {
     const C = 2 * Math.PI * 84; const sp = d.speed; const goalS = d.goal * 60;
     const lvl = sp.avgSecs == null ? '' : sp.avgSecs <= goalS ? 'verde' : sp.avgSecs <= goalS * 3 ? 'amarillo' : 'rojo';
     const lvlTxt = { verde: 'Rápido', amarillo: 'Algo lento', rojo: 'Muy lento', '': 'Sin respuestas aún' }[lvl];
-    h.innerHTML = `<div class="hero"><div class="ring"><svg width="200" height="200"><defs><linearGradient id="g1" x1="0" x2="1"><stop offset="0" stop-color="#f09abb"/><stop offset="1" stop-color="${d.pct >= 100 ? '#2f8f5b' : '#c2547a'}"/></linearGradient></defs>
+    h.innerHTML = `<div id="pushc"></div><div class="hero"><div class="ring"><svg width="200" height="200"><defs><linearGradient id="g1" x1="0" x2="1"><stop offset="0" stop-color="#f09abb"/><stop offset="1" stop-color="${d.pct >= 100 ? '#2f8f5b' : '#c2547a'}"/></linearGradient></defs>
       <circle class="bg" cx="100" cy="100" r="84"/><circle class="fg" cx="100" cy="100" r="84" stroke-dasharray="${C}" stroke-dashoffset="${C}" id="fg"/></svg><div class="num"><b>${d.pct}%</b><span>avance del día</span></div></div>
       <div><h1>${sal}, ${esc(d.name)} 💕</h1><p>${frase}</p><div class="pills">
       <div class="pill ${d.waiting ? 'rojo' : 'verde'}"><b>${d.waiting}</b><span>esperando respuesta</span></div>
@@ -207,87 +321,347 @@ async function viewHome() {
       <div class="pill"><b>${mins(sp.activeMin)}</b><span>trabajando hoy</span></div></div></div></div>
       <div class="hgrid"><div class="card"><h2>Tus tareas de hoy</h2>${d.tasks.map((t) => { const ok = t.total === 0 || t.done >= t.total; const w = t.total ? Math.round(t.done / t.total * 100) : 100;
         return `<div class="task ${ok ? 'ok' : ''}" data-go="${t.link}"><div class="ck">${ok ? '✓' : ''}</div><div class="grow"><b>${t.label}</b><div class="small mute">${t.total ? t.done + ' de ' + t.total + ' · ' : ''}${esc(t.hint)}</div><div class="bar"><i style="width:${w}%"></i></div></div><span class="go">${ok ? 'Listo' : 'Ir →'}</span></div>`; }).join('')}</div>
-      <div class="card"><div class="row"><h2 class="grow">Avisos</h2>${window.Notification && Notification.permission === 'default' ? '<button class="sec" id="noti" style="padding:5px 10px;font-size:12px">Activar avisos en este equipo</button>' : ''}</div>
+      <div class="card"><div class="row"><h2 class="grow">Avisos</h2></div>
       ${d.avisos.map((a) => `<div class="av ${a.level}" data-go="${esc(a.link)}"><i></i><span class="grow">${esc(a.text)}</span><span class="small">Ver →</span></div>`).join('') || '<div class="empty">Sin avisos. Todo en orden ✨</div>'}
       <p class="small mute" style="margin-top:10px">🔴 urgente · 🟡 atención. Tocando un aviso vas directo a resolverlo.</p></div></div>`;
     requestAnimationFrame(() => { const fg = $('#fg'); if (fg) fg.style.strokeDashoffset = C * (1 - Math.min(100, d.pct) / 100); });
     h.querySelectorAll('[data-go]').forEach((el) => el.onclick = () => go(el.dataset.go));
-    if ($('#noti')) $('#noti').onclick = async (e) => { e.stopPropagation(); await Notification.requestPermission(); paint(); };
+    pintaPush();
   };
-  await paint(); homeTimer = setInterval(paint, 20000);
+  await paint(); homeTimer = setInterval(() => { if (!document.hidden) paint(); }, 45000);
 }
 
 // ---------- BANDEJA ----------
 let inboxTimer;
 async function viewInbox() {
   const F = [['todos', 'Todos'], ['sin_responder', 'Sin responder'], ['pregunta', 'Pregunta de producto'], ['compra', 'Quiere comprar'], ['pago', 'Pagó'], ['problema', 'Problema']];
-  $('#main').innerHTML = `<div class="inbox"><div class="card list"><div style="padding:12px 12px 0"><input id="q" placeholder="Buscar usuario o nombre" value="${esc(state.q)}"></div>
+  const wa = state.canal === 'whatsapp';
+  $('#main').innerHTML = `<div class="inbox"><div class="card list"><div class="canal"><button data-canal="instagram" class="ig ${wa ? '' : 'on'}">Instagram</button><button data-canal="whatsapp" class="wsp ${wa ? 'on' : ''}">WhatsApp</button></div>
+    <div style="padding:12px 12px 0"><input id="q" placeholder="${wa ? 'Buscar nombre' : 'Buscar usuario o nombre'}" value="${esc(state.q)}"></div>
+    ${state.canal === 'instagram' ? `<div class="filters"><button data-a="" class="${!state.acc ? 'on' : ''}">Las dos cuentas</button><button data-a="fashionstorevr" class="${state.acc === 'fashionstorevr' ? 'on' : ''}">Fashion Store VR</button><button data-a="fashionistbymar" class="${state.acc === 'fashionistbymar' ? 'on' : ''}">Fashionist by Mar</button></div>` : ''}
     <div class="filters">${F.map(([k, l]) => `<button data-f="${k}" class="${state.filter === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="small mute" style="padding:8px 13px;border-bottom:1px solid var(--line)">WhatsApp se responde desde la app de WhatsApp (sin costo). Aquí se ven solo los mensajes de Instagram.</div>
+    <div class="small mute" style="padding:8px 13px;border-bottom:1px solid var(--line)">${wa ? 'Solo lectura. A las clientas de WhatsApp se les responde desde la app de WhatsApp (sin costo), con el botón verde.' : 'Aquí se responden los mensajes de Instagram. WhatsApp está en la otra pestaña (solo lectura).'}</div>
     <div class="items" id="items"></div></div>
     <div class="card chat" id="chat"><div class="empty">Elige una conversación</div></div>
     <div class="side" id="side"></div></div>`;
   document.querySelectorAll('[data-f]').forEach((b) => b.onclick = () => { state.filter = b.dataset.f; viewInbox(); });
+  document.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => { state.acc = b.dataset.a; viewInbox(); });
+  document.querySelectorAll('[data-canal]').forEach((b) => b.onclick = () => { if (state.canal === b.dataset.canal) return; state.canal = b.dataset.canal; state.contactId = null; viewInbox(); });
   let tq; $('#q').oninput = (e) => { clearTimeout(tq); tq = setTimeout(() => { state.q = e.target.value; loadList(); }, 300); };
   await loadList();
   if (state.contactId) openChat(state.contactId, true);
   clearInterval(inboxTimer);
-  inboxTimer = setInterval(() => { if (state.view !== 'bandeja') return clearInterval(inboxTimer); loadList(); if (state.contactId) openChat(state.contactId, false); }, 8000);
+  // Cada 5 s se pregunta solo «¿hay algo nuevo?» (una consulta mínima); si hay, se recarga. Cada 60 s se recarga igual.
+  let lastPulse = null, tick = 0;
+  inboxTimer = setInterval(async () => {
+    if (state.view !== 'bandeja') return clearInterval(inboxTimer);
+    if (document.hidden) return;
+    tick++;
+    let changed = tick % 12 === 0;
+    try { const p = await api('/api/pulse'); if (lastPulse !== null && p.t !== lastPulse) changed = true; lastPulse = p.t; } catch (e) { /* se reintenta */ }
+    if (!changed) return;
+    loadList(); if (state.contactId) openChat(state.contactId, false);
+  }, 5000);
 }
 async function loadList() {
-  const d = await api('/api/contacts?filter=' + state.filter + '&q=' + encodeURIComponent(state.q));
+  const d = await api('/api/contacts?filter=' + state.filter + '&canal=' + state.canal + '&acc=' + encodeURIComponent(state.canal === 'instagram' ? state.acc : '') + '&q=' + encodeURIComponent(state.q));
   const el = $('#items'); if (!el) return;
   el.innerHTML = d.contacts.length ? d.contacts.map((c) => `<div class="item ${c.id === state.contactId ? 'on' : ''}" data-id="${esc(c.id)}">
-    <div class="row"><span class="u grow">${esc(c.username ? '@' + c.username : (c.name || 'Clienta'))}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
-    <div class="row" style="gap:5px;margin:3px 0"><span class="chip ig">escribe a ${esc(acct(c.account_username))}</span>${c.tag ? `<span class="chip ${c.tag}">${TAGS[c.tag] || c.tag}</span>` : ''}</div>
+    <div class="row"><span class="u grow">${esc(isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta')))}${moodChip(moodDe(c))}${payChip(c.last_pay, c.buy, c.paid_sum)}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
+    <div class="row" style="gap:5px;margin:3px 0">${isWa(c) ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">${esc(acct(c.account_username))}</span>`}${c.other_account ? `<span class="chip both" title="También tiene chat con ${esc(acctName(c.other_account))}">Dos cuentas · reciente: ${esc(acctName((c.other_last_msg_at || 0) > (c.last_msg_at || 0) ? c.other_account : c.account_username))}</span>` : ''}${c.tag ? `<span class="chip ${c.tag}">${TAGS[c.tag] || c.tag}</span>` : ''}</div>
     <div class="t">${esc(c.last_text || '')}</div>${c.waiting_since ? `<div class="wait">Esperando respuesta hace ${ago(c.waiting_since)}</div>` : ''}</div>`).join('') : '<div class="empty">No hay conversaciones aquí</div>';
   el.querySelectorAll('.item').forEach((i) => i.onclick = () => { state.contactId = i.dataset.id; el.querySelectorAll('.item').forEach((x) => x.classList.toggle('on', x === i)); openChat(i.dataset.id, true); });
 }
 let lastChatSig = '';
+const chatCache = {};
+// Abre el chat al instante con lo que ya se había cargado, y luego lo completa con lo último
 async function openChat(id, force) {
-  const d = await api('/api/contacts/' + encodeURIComponent(id));
-  const sig = d.messages.length + ':' + (d.messages.length ? d.messages[d.messages.length - 1].ts : 0) + ':' + d.orders.length + ':' + (d.contact.tag || '');
+  const cached = chatCache[id];
+  if (force && cached) renderChat(id, cached, true);
+  const d = await api('/api/contacts/' + encodeURIComponent(id) + (document.visibilityState === 'visible' ? '' : '?visto=0'));
+  chatCache[id] = d;
+  if (state.contactId && state.contactId !== id) return; // ya se eligió otro chat
+  renderChat(id, d, force && !cached);
+}
+function renderChat(id, d, force) {
+  const sig = d.messages.length + ':' + (d.messages.length ? d.messages[d.messages.length - 1].ts : 0) + ':' + JSON.stringify((d.orders || []).map((o) => [o.status, o.total, o.boleta, o.boleta_folio, o.shipped_at, o.receipt_sent_at, o.sent_at])) + ':' + JSON.stringify(d.ficha || '') + ':' + d.messages.filter((m) => m.transcript || ANIMO[m.mood]).length + (moodDe(d.contact) || '') + ':' + (d.contact.tag || '') + ':' + JSON.stringify((d.payments || []).map((x) => x.status + x.amount));
   if (!force && sig === lastChatSig) return; lastChatSig = sig;
   const c = d.contact; const chat = $('#chat'); if (!chat) return;
   const draft = $('#txt') ? $('#txt').value : '';
-  const who = c.username ? '@' + c.username : (c.name || 'Clienta');
-  chat.innerHTML = `<div class="head"><div class="row"><b class="grow">${esc(who)}</b>${c.name && c.username ? `<span class="mute small">${esc(c.name)}</span>` : ''}</div>
-    <div class="row small" style="gap:6px;margin-top:4px"><span class="chip ig">Instagram · escribe a ${esc(acct(c.account_username))}</span>${c.waiting_since ? `<span class="wait">esperando hace ${ago(c.waiting_since)}</span>` : ''}</div></div>
-    <div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div>
-    <div class="actions"><button class="sec" id="b-offer">Ofrecer pedido</button><button class="sec" id="b-order">Registrar compra</button><button class="sec" id="b-pick">Cliente retira</button>
+  const who = isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta'));
+  if (isWa(c)) {
+    // WhatsApp: solo lectura. Sin cuadro para escribir; se responde en la app de WhatsApp.
+    chat.innerHTML = `<div class="head"><div class="row"><b class="grow">${esc(who)}</b></div>
+      <div class="row small" style="gap:6px;margin-top:4px"><span class="chip wsp">WhatsApp · solo lectura</span>${c.waiting_since ? `<span class="wait">esperando hace ${ago(c.waiting_since)}</span>` : ''}</div></div>
+      <div class="msgs" id="msgs">${d.messages.map((m) => msgHtml(m, true)).join('')}</div>
+      <div class="wsp-reply"><a class="btn-wsp" href="https://wa.me/${esc(waNum(c))}" target="_blank" rel="noopener">Responder por WhatsApp</a><span class="small mute">Se abre WhatsApp con esta clienta. Desde el sistema no se envían mensajes de WhatsApp.</span></div>`;
+    const ms0 = $('#msgs'); ms0.scrollTop = ms0.scrollHeight;
+    renderSide(d);
+    return;
+  }
+  chat.innerHTML = `<div class="head"><div class="row"><b class="grow">${esc(who)}${moodChip(moodDe(c))}</b>${c.name && c.username ? `<span class="mute small">${esc(c.name)}</span>` : ''}</div>
+    <div class="row small" style="gap:6px;margin-top:4px"><span class="chip ig">${esc(acct(c.account_username))}</span>${c.waiting_since ? `<span class="wait">esperando hace ${ago(c.waiting_since)}</span>` : ''}</div>
+    ${(d.twins || []).length ? (() => { const t = d.twins[0]; const recent = (t.last_msg_at || 0) > (c.last_msg_at || 0) ? t.account_username : c.account_username;
+      return `<div class="twin"><div><b>Esta clienta tiene chat con las dos cuentas.</b><br>Conversación más reciente: <b>${esc(acctName(recent))}</b>${recent === t.account_username ? ' (' + esc(ago(t.last_msg_at)) + ')' : ' (esta)'}</div><button class="sec" id="b-twin" data-id="${esc(t.id)}">Ver chat en ${esc(acctName(t.account_username))}</button></div>`; })() : ''}</div>
+    <div class="msgs" id="msgs">${d.messages.map((m) => msgHtml(m)).join('')}</div>
+    <div class="actions"><button class="sec" id="b-offer">Ofrecer pedido</button><button class="sec" id="b-order">Registrar compra</button><button class="sec" id="b-pick">Cliente retira</button><button class="sec" id="b-tr">Mandar datos de transferencia</button><button class="sec" id="b-mp">Mandar link de Mercado Pago</button>
     <select id="b-tag" style="width:auto"><option value="">Etiqueta…</option>${Object.entries(TAGS).map(([k, l]) => `<option value="${k}" ${c.tag === k ? 'selected' : ''}>${l}</option>`).join('')}<option value="">Quitar etiqueta</option></select></div>
-    <div class="compose"><textarea id="txt" placeholder="Escribe tu respuesta… (Enter envía, Shift+Enter nueva línea)"></textarea><button id="send">Enviar</button></div>`;
-  $('#txt').value = draft;
-  const ms = $('#msgs'); ms.scrollTop = ms.scrollHeight;
+    ${c.last_in_at && Date.now() - c.last_in_at > 24 * 3600e3 && Date.now() - c.last_in_at <= 7 * 86400e3 ? `<div class="small" style="padding:6px 12px;background:#fff8e1">Pasaron más de 24 horas desde su último mensaje (${esc(ago(c.last_in_at))}). Se intentará enviar como «agente humano» (hasta 7 días). Si Meta todavía no aprueba ese permiso, te avisará y tendrás que responder en Instagram: <a href="https://ig.me/m/${esc(c.username || '')}" target="_blank" rel="noopener">abrir Instagram</a>.</div>` : ''}
+    ${c.last_in_at && Date.now() - c.last_in_at > 7 * 86400e3
+      ? `<div class="wsp-reply"><a class="btn-ig" href="https://ig.me/m/${esc(c.username || '')}" target="_blank" rel="noopener">Responder en Instagram</a><span class="small mute">Pasaron más de 7 días desde su último mensaje (${esc(ago(c.last_in_at))}). Instagram no deja responder desde el sistema después de 7 días: respóndele en la app de Instagram, entrando como ${esc(acct(c.account_username))}. Cuando vuelva a escribir, se puede responder aquí otra vez.</span></div>`
+      : '<div class="compose"><textarea id="txt" placeholder="Escribe tu respuesta… (Enter envía, Shift+Enter nueva línea)"></textarea><button id="send">Enviar</button></div>'}`;
+  if ($('#txt')) $('#txt').value = draft;
+  const ms = $('#msgs'); ms.scrollTop = ms.scrollHeight; watchMedia(ms);
   const send = async () => {
-    const t = $('#txt').value.trim(); if (!t) return; $('#send').disabled = true;
-    try { await api('/api/contacts/' + encodeURIComponent(id) + '/send', { text: t }); $('#txt').value = ''; await openChat(id, true); loadList(); } catch (e) { toast(e.message); }
-    if ($('#send')) $('#send').disabled = false;
+    const t = $('#txt').value.trim(); if (!t) return;
+    // El mensaje aparece de inmediato; se confirma cuando Instagram responde
+    $('#txt').value = '';
+    const box = $('#msgs'); const tmp = document.createElement('div');
+    tmp.innerHTML = msgHtml({ direction: 'out', text: t, ts: Date.now(), user_name: 'enviando…' }); const bubble = tmp.firstChild; bubble.style.opacity = '.6';
+    box.appendChild(bubble); box.scrollTop = box.scrollHeight;
+    try {
+      await api('/api/contacts/' + encodeURIComponent(id) + '/send', { text: t });
+      bubble.style.opacity = '1'; const mt = bubble.querySelector('.meta'); if (mt) mt.textContent = hm(Date.now()) + ' · enviado';
+      openChat(id, false); loadList();
+    } catch (e) {
+      bubble.style.opacity = '1'; bubble.style.outline = '2px solid var(--red)';
+      const mt = bubble.querySelector('.meta'); if (mt) mt.textContent = 'No se envió: ' + e.message;
+      if ($('#txt') && !$('#txt').value) $('#txt').value = t;
+      toast(e.message);
+    }
   };
-  $('#send').onclick = send; $('#txt').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+  if ($('#send')) $('#send').onclick = send; if ($('#txt')) $('#txt').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+  if ($('#b-twin')) $('#b-twin').onclick = (e) => { state.contactId = e.target.dataset.id; openChat(state.contactId, true); loadList(); };
   $('#b-tag').onchange = async (e) => { await api('/api/contacts/' + encodeURIComponent(id) + '/tag', { tag: e.target.value }); toast('Etiqueta guardada'); loadList(); openChat(id, true); };
   $('#b-offer').onclick = () => orderModal(id, 'offer');
   $('#b-order').onclick = () => orderModal(id, 'order');
   $('#b-pick').onclick = () => pickupModal({ contact_id: id, name: who });
+  $('#b-mp').onclick = () => {
+    const o = d.orders.find((x) => ['ofrecido', 'no_pagado'].includes(x.status));
+    modal(`<h2>Link de pago de Mercado Pago</h2><p class="small mute">Se crea el link y se le manda a ${esc(who)}. Cuando pague, te llega un aviso.</p>
+      <label>Qué está comprando</label><input id="mpt" value="${esc(o ? o.items : '')}" placeholder="Ej: Vestido negro talla M">
+      <label>Monto (sin puntos)</label><input id="mpa" inputmode="numeric" value="${o ? esc(String(o.total)) : ''}" placeholder="Ej: 19990">
+      <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="mpf" style="width:auto" checked> Sumar 5% de comisión por pago con tarjeta</label>
+      <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="mpab" style="width:auto"> Es un abono (paga una parte)</label>
+      <div id="mpabw" style="display:none"><label>Total de la compra</label><input id="mptot" inputmode="numeric" placeholder="Ej: 39990"></div>
+      <p class="small mute" id="mpv"></p><div class="row"><button class="sec grow" id="cx">Cancelar</button><button class="grow" id="ok">Mandar link</button></div>`, (w) => {
+      const upd = () => { const a = Number(String($('#mpa', w).value).replace(/[^0-9]/g, '')) || 0; $('#mpv', w).textContent = a ? 'La clienta paga: ' + money($('#mpf', w).checked ? Math.round(a * 1.05) : a) : ''; };
+      $('#mpa', w).oninput = upd; $('#mpf', w).onchange = upd; upd();
+      $('#mpab', w).onchange = () => { $('#mpabw', w).style.display = $('#mpab', w).checked ? '' : 'none'; };
+      $('#cx', w).onclick = () => w.remove();
+      $('#ok', w).onclick = async () => {
+        $('#ok', w).disabled = true;
+        try { const r = await api('/api/contacts/' + encodeURIComponent(id) + '/mp-link', { title: $('#mpt', w).value, amount: $('#mpa', w).value, card_fee: $('#mpf', w).checked, order_id: o ? o.id : '', total: $('#mpab', w).checked ? $('#mptot', w).value : '' }); w.remove(); toast('Link enviado por ' + money(r.total)); openChat(id, true); loadList(); }
+        catch (e) { toast(e.message); $('#ok', w).disabled = false; }
+      };
+    });
+  };
+  $('#b-tr').onclick = async () => {
+    if (!window.confirm('¿Mandarle a ' + who + ' los datos de transferencia ahora?')) return;
+    $('#b-tr').disabled = true;
+    try { await api('/api/contacts/' + encodeURIComponent(id) + '/transfer', {}); toast('Datos de transferencia enviados'); await openChat(id, true); loadList(); }
+    catch (e) { toast(e.message); if ($('#b-tr')) $('#b-tr').disabled = false; }
+  };
   renderSide(d);
 }
-function msgHtml(m) {
-  let att = ''; try { const a = m.attachment ? JSON.parse(m.attachment) : null; if (a && a.type === 'image' && a.url) att = `<img src="${esc(a.url)}" alt="foto">`; } catch (e) {}
-  const by = m.direction === 'out' ? (m.sent_by === 'auto' ? 'Automático' : m.sent_by === 'app' ? 'Desde la app de Instagram' : (m.user_name || '')) : '';
-  return `<div class="m ${m.direction} ${m.sent_by === 'auto' ? 'auto' : ''}">${att}${esc(att && /^\[/.test(m.text) ? '' : m.text)}<div class="meta">${hm(m.ts)}${by ? ' · ' + esc(by) : ''}${m.response_secs != null ? ' · respondió en ' + dur(m.response_secs) : ''}</div></div>`;
+// Foto, GIF, video, audio o archivo de un mensaje
+const textoAudio = (t) => `<div class="leido"><b>📝 Dice:</b> ${esc(t)}</div>`;
+async function leerAudio(b) {
+  const id = b.dataset.leer; b.disabled = true; b.textContent = 'Leyendo el audio…';
+  // El chat se puede haber vuelto a dibujar mientras tanto: se busca el botón que esté en pantalla
+  const cada = (f) => document.querySelectorAll('[data-leer]').forEach((x) => { if (x.dataset.leer === id) f(x); });
+  try { const r = await api('/api/messages/' + encodeURIComponent(id) + '/texto', {}); cada((x) => { x.outerHTML = textoAudio(r.text); }); }
+  catch (e) { cada((x) => { x.disabled = false; x.textContent = '📝 Leer audio'; }); toast(e.message); }
+}
+document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-leer]'); if (b) { e.preventDefault(); e.stopPropagation(); leerAudio(b); } }, true);
+function mediaHtml(a, id, leido) {
+  const one = (x) => {
+    if (!x || !x.url) return '';
+    const u = esc(x.url); const r = id ? ` data-media="${esc(id)}"` : '';
+    if (x.type === 'image' || x.type === 'animated_image' || x.type === 'story_mention' || x.type === 'story') return `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" alt="foto"${r}></a>`;
+    if (x.type === 'video' || x.type === 'ig_reel' || x.type === 'reel') return `<video src="${u}" controls playsinline preload="metadata" style="max-width:240px;border-radius:8px;display:block"${r}></video>`;
+    if (x.type === 'audio') return `<audio src="${u}" controls preload="metadata" style="max-width:240px;display:block"${r}></audio>${leido ? textoAudio(leido) : id ? `<button class="sec leer" data-leer="${esc(id)}">📝 Leer audio</button>` : ''}`;
+    return `<a href="${u}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">📎 ${x.type === 'share' ? 'Ver publicación compartida' : 'Abrir archivo' + (x.name ? ' (' + esc(x.name) + ')' : '')}</a>`;
+  };
+  return (a && a.all && a.all.length ? a.all : [a]).map(one).join('');
+}
+async function loadMedia(el, refresh) {
+  const id = el.dataset.lazy || el.dataset.media; if (!id || el.dataset.busy) return; el.dataset.busy = '1';
+  const fail = (t) => { const s2 = document.createElement('span'); s2.className = 'small'; s2.style.opacity = '.8'; s2.textContent = t; el.replaceWith(s2); };
+  try {
+    const r = await api('/api/messages/' + encodeURIComponent(id) + '/media' + (refresh ? '?refresh=1' : ''));
+    if (r.ok && r.att && r.att.url) { const t = document.createElement('span'); t.innerHTML = mediaHtml(r.att, refresh ? '' : id); (el.closest('a') || el).replaceWith(...t.childNodes); }
+    else fail(r.why === 'vacio' ? '📎 Instagram ya no entrega este archivo (míralo en la app de Instagram)' : '📎 No se pudo traer este archivo (míralo en la app de Instagram)');
+  } catch (e) { fail('📎 No se pudo traer este archivo'); }
+}
+// Si el enlace de Meta venció, se pide uno nuevo una vez
+document.addEventListener('error', (e) => { const el = e.target; if (el && el.dataset && el.dataset.media && !el.dataset.busy) loadMedia(el, true); }, true);
+const lazyObs = window.IntersectionObserver ? new IntersectionObserver((es) => es.forEach((x) => { if (x.isIntersecting) { lazyObs.unobserve(x.target); loadMedia(x.target); } })) : null;
+function watchMedia(root) { (root || document).querySelectorAll('[data-lazy]').forEach((el) => { if (lazyObs) lazyObs.observe(el); else loadMedia(el); }); }
+function msgHtml(m, wa) {
+  let att = ''; try { const a = m.attachment ? JSON.parse(m.attachment) : null; if (a && a.url) att = mediaHtml(a, m.id, m.transcript); } catch (e) {}
+  // Mensaje traído sin su archivo («[foto o archivo]», «[audio]»…): se va a buscar cuando queda a la vista
+  if (!att && !wa && m.id && m.mid && /^\[[^\]]*\]$/.test(m.text || '')) att = `<span data-lazy="${esc(m.id)}" class="small" style="opacity:.8">📎 Cargando foto o archivo…</span>`;
+  const by = m.direction === 'out' ? (m.sent_by === 'auto' ? 'Automático' : m.sent_by === 'app' ? (wa ? 'Desde WhatsApp' : 'Desde la app de Instagram') : (m.user_name || '')) : '';
+  return `<div class="m ${m.direction} ${m.sent_by === 'auto' ? 'auto' : ''}">${att}${esc(att && /^\[/.test(m.text) ? '' : m.text)}<div class="meta">${hm(m.ts)}${ANIMO[m.mood] ? ' · ' + ANIMO[m.mood][0] : ''}${by ? ' · ' + esc(by) : ''}${m.response_secs != null ? ' · respondió en ' + dur(m.response_secs) : ''}</div></div>`;
+}
+// Ánimo de la clienta según lo que escribió o dijo en un audio
+const ANIMO = { molesta: ['😡 Molesta', 'problema'], contenta: ['😊 Contenta', 'paid'] };
+const moodChip = (m) => ANIMO[m] ? ` <span class="chip ${ANIMO[m][1]}">${ANIMO[m][0]}</span>` : '';
+const moodDe = (c) => c.mood_at && Date.now() - c.mood_at < 24 * 3600e3 ? c.mood : '';
+// Aviso de pago al lado del nombre. Mira la compra completa (no solo el último pago): «Abonó» sale únicamente mientras falte plata.
+function payChip(lp, buy, sum) {
+  const [k, st, , due] = String(lp || '').split('|');
+  const [ost, total, paid] = String(buy || '').split('|');
+  const listo = ' <span class="chip paid">✅ Pago completo</span>', abono = ' <span class="chip pending">🔵 Abonó</span>', rev = ' <span class="chip pending">🧾 Mandó comprobante · revisar</span>';
+  if (buy) {
+    if (ost === 'pagado' || (Number(total) && Number(paid) >= Number(total))) return lp ? listo : '';
+    if (st === 'por_revisar') return rev;
+    if (Number(paid) > 0) return abono;
+  }
+  if (!lp) return '';
+  if (st === 'no_llego') return ' <span class="chip problema">Pago no llegó</span>';
+  if (st === 'por_revisar') return rev;
+  if (buy) return '';
+  return Number(due) && Number(sum) < Number(due) ? abono : listo;
+}
+// Resumen: total de la compra, cuánto se ha pagado y cuánto falta (abonos)
+function paySummary(ps) {
+  const ok = ps.filter((p) => p.status === 'aprobado' || p.status === 'confirmado');
+  const withDue = ps.find((p) => p.total_due);
+  if (!withDue) return '';
+  const due = withDue.total_due;
+  const paid = ok.filter((p) => p.total_due === due).reduce((a, p) => a + (p.amount || 0), 0);
+  if (!paid) return `<div class="small" style="margin-bottom:6px">Total de la compra: <b>${money(due)}</b> · todavía sin pagos confirmados</div>`;
+  return paid >= due ? `<div class="paysum full">✅ <b>Pagado completo</b> · ${money(paid)} de ${money(due)}</div>`
+    : `<div class="paysum part">🟡 <b>Abonó ${money(paid)} de ${money(due)}</b> · falta <b>${money(due - paid)}</b></div>`;
+}
+// Un pago en una sola línea: fecha, monto y cómo pagó. Los que faltan revisar muestran la foto y los botones.
+function payLine(p) {
+  const KN = { mercadopago: 'Mercado Pago', efectivo: 'Efectivo', tarjeta: 'Tarjeta', transferencia: 'Transferencia' };
+  const f = new Date(p.ts).toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' });
+  const ok = p.status === 'aprobado' || p.status === 'confirmado';
+  const foto = p.proof && ok ? ` · <a href="${esc(p.proof)}" target="_blank" rel="noopener">foto</a>` : '';
+  const tip = (p.ref && /^\d+$/.test(p.ref) ? 'N° de operación ' + p.ref + ' · ' : '') + (String(p.id).startsWith('man:') ? 'Anotado a mano' : ok ? 'Verificado' : '');
+  if (p.status === 'por_revisar') return `<div class="payrev"><b>🧾 Mandó un comprobante</b> <span class="small mute">${f}</span>${p.proof ? `<a href="${esc(p.proof)}" target="_blank" rel="noopener"><img src="${esc(p.proof)}" alt="comprobante"></a>` : ''}<div class="small">¿Llegó la plata?</div><div class="row" style="gap:6px;margin-top:6px"><button class="green" data-pok="${esc(p.id)}">Sí llegó</button><button class="sec" data-pno="${esc(p.id)}">No llegó</button></div></div>`;
+  return `<div class="payln" title="${esc(tip)}"><span>${ok ? '✓' : '✕'} ${f}</span><span class="grow mute">${KN[p.kind] || 'Pago'}${ok ? '' : ' · no llegó'}${foto}</span><b>${p.amount ? money(p.amount) : ''}</b></div>`;
+}
+// Línea de tiempo del envío: aparece cuando el pedido ya tiene preingreso
+function pasosHtml(o) {
+  if (!o.shipped_at || o.status !== 'pagado') return '';
+  const f = (t) => new Date(t).toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' });
+  const paso = (ok, t, det) => `<div class="paso ${ok ? 'ok' : ''}"><i>${ok ? '✓' : ''}</i><span class="grow">${t}</span><span class="small mute">${det}</span></div>`;
+  return `<div class="pasos">${o.boleta === 'no' ? paso(true, 'Sin boleta', '') : paso(!!o.boleta_folio, 'Boleta', o.boleta_folio ? 'N° ' + esc(o.boleta_folio) : 'falta')}
+    ${paso(true, 'Preingreso', f(o.shipped_at))}${paso(!!o.receipt_sent_at, 'Comprobante enviado', o.receipt_sent_at ? f(o.receipt_sent_at) : 'falta')}
+    ${paso(!!o.sent_at, 'Enviado', o.sent_at ? `${f(o.sent_at)} · <a href="#" data-sent="${esc(o.id)}" data-undo="1">deshacer</a>` : `<button class="green" data-sent="${esc(o.id)}">Marcar</button>`)}</div>`;
+}
+function pasosClick(listo) {
+  document.querySelectorAll('[data-sent]').forEach((b) => b.onclick = async (e) => { e.preventDefault(); b.disabled = true;
+    try { await api('/api/orders/' + encodeURIComponent(b.dataset.sent) + '/sent', { undo: !!b.dataset.undo }); toast(b.dataset.undo ? 'Se quitó la marca de enviado' : '✓ Pedido enviado'); listo(); } catch (x) { toast(x.message); b.disabled = false; } });
+}
+// Tarjeta «Compra»: el pedido y sus pagos juntos, con un solo estado grande
+function payCard(d) {
+  if (isWa(d.contact)) return '';
+  const admin = state.me && state.me.role === 'admin';
+  const ps = (d.payments || []).slice().sort((a, b) => a.ts - b.ts);
+  const vig = d.orders.filter((o) => !['anulado', 'rechazado'].includes(o.status)); const fuera = d.orders.filter((o) => ['anulado', 'rechazado'].includes(o.status));
+  const abiertos = vig.filter((o) => o.status !== 'pagado'); const ver = abiertos.length ? abiertos.concat(vig.filter((o) => o.status === 'pagado' && o.shipped_at && !o.sent_at)) : vig.slice(0, 1); const antes = vig.filter((o) => !ver.includes(o));
+  const deOrden = (o) => ps.filter((p) => p.order_id === o.id); const suyos = new Set(vig.flatMap((o) => deOrden(o).map((p) => p.id)));
+  const sueltos = ps.filter((p) => !suyos.has(p.id));
+  const orden = (o) => {
+    const l = deOrden(o); const paid = l.filter((p) => p.status === 'aprobado' || p.status === 'confirmado').reduce((a, p) => a + (p.amount || 0), 0);
+    const est = o.status === 'pagado' || (o.total && paid >= o.total) ? '<div class="paysum full">✅ <b>Pagado completo</b></div>'
+      : paid ? `<div class="paysum part">🔵 Abonó <b>${money(paid)}</b> · falta <b>${money(o.total - paid)}</b></div>`
+      : `<div class="paysum part">${o.status === 'ofrecido' ? '⏳ Ofrecido, esperando respuesta' : o.status === 'por_revisar' ? '🧾 Pago por revisar' : '⏳ Todavía no paga'}</div>`;
+    return `<div class="compra"><div class="row"><b class="grow">${esc(o.items)}</b><b>${money(o.total)}</b></div>${(d.twins || []).length && o.account_username ? `<div class="small mute">${esc(acct(o.account_username))}</div>` : ''}${est}${l.map(payLine).join('')}${pasosHtml(o)}${admin ? `<div class="right"><a href="#" class="small mute" data-anular="${esc(o.id)}">Anular pedido</a></div>` : ''}</div>`;
+  };
+  const linea = (o) => `<div class="payln"><span class="grow">${esc(o.items)}</span><span class="mute small">${o.status === 'pagado' ? 'Pagado' : o.status === 'anulado' ? 'Anulado' : 'No quiso'}</span><b>${money(o.total)}</b></div>`;
+  // Si todo está pagado no hay nada que anotar: el botón vuelve a aparecer al registrar otra compra
+  const puede = !vig.length || abiertos.length;
+  return `<div class="card blk"><h2>Compra</h2>${ver.map(orden).join('')}${!vig.length && !ps.length ? '<div class="small mute">Todavía no compra.</div>' : ''}${sueltos.length ? (vig.length ? '<div class="small mute" style="margin-top:8px">Otros pagos</div>' : paySummary(ps)) + sueltos.map(payLine).join('') : ''}
+    ${puede ? '<button class="sec" id="b-paynew" style="width:100%;margin-top:10px">Registrar pago</button>' : ''}
+    ${antes.length + fuera.length ? `<details class="small"><summary>Compras anteriores o anuladas (${antes.length + fuera.length})</summary>${antes.concat(fuera).map(linea).join('')}</details>` : ''}</div>`;
+}
+function payNewModal(d) {
+  const prevDue = ((d.payments || []).find((p) => p.total_due) || {}).total_due;
+  const o = d.orders.find((x) => ['no_pagado', 'por_revisar', 'ofrecido'].includes(x.status));
+  modal(`<h2>Registrar pago</h2><label>Cómo pagó</label><select id="pk"><option value="transferencia">Transferencia</option><option value="mercadopago">Mercado Pago</option><option value="tarjeta">Tarjeta</option><option value="efectivo">Efectivo</option></select>
+    <label>¿Cuánto pagó? (sin puntos)</label><input id="pa" inputmode="numeric" placeholder="Ej: 20000">
+    <label>Total de la compra (sin puntos)</label><input id="pt" inputmode="numeric" value="${esc(String(prevDue || (o ? o.total : '') || ''))}" placeholder="Ej: 39990">
+    <label>N° de operación o comprobante (opcional)</label><input id="pr2" placeholder="Ej: 123456789">
+    <p class="small" id="pr"></p><div class="row"><button class="sec grow" id="cx">Cancelar</button><button class="green grow" id="ok">Guardar pago</button></div>`, (w) => {
+    const n = (v) => Number(String(v).replace(/[^0-9]/g, '')) || 0;
+    const paidBefore = (d.payments || []).filter((p) => (p.status === 'aprobado' || p.status === 'confirmado') && p.total_due && p.total_due === prevDue).reduce((a, p) => a + (p.amount || 0), 0);
+    const upd = () => { const a = n($('#pa', w).value), t = n($('#pt', w).value); const tot = a + (t === prevDue ? paidBefore : 0); $('#pr', w).innerHTML = a && t ? (tot >= t ? '✅ <b>Queda pagado completo</b>' : '🟡 <b>Abono</b>: después de esto falta ' + money(t - tot)) : ''; };
+    $('#pa', w).oninput = upd; $('#pt', w).oninput = upd; upd();
+    $('#cx', w).onclick = () => w.remove();
+    $('#ok', w).onclick = async () => { try { const okP = await guardarPago($('#ok', w), d.contact.id, { kind: $('#pk', w).value, amount: $('#pa', w).value, total: $('#pt', w).value, ref: $('#pr2', w).value }); if (!okP) return; w.remove(); toast('Pago guardado'); openChat(d.contact.id, true); loadList(); } catch (e) { toast(e.message); } };
+  });
+}
+// Si mandó sus datos de envío y no hay ficha completa: preguntar si se guarda
+function fichaPrompt(d) {
+  if (isWa(d.contact)) return '';
+  const g = datosDesdeMensajes(d.messages);
+  const n = ['nombre', 'rut', 'telefono', 'direccion', 'mail'].filter((k) => g[k]).length;
+  if (n < 2) return '';
+  if (localStorage.getItem('noficha:' + d.contact.id) === JSON.stringify(g)) return '';
+  const f = d.ficha;
+  const L = { nombre: 'Nombre', rut: 'RUT', telefono: 'Teléfono', direccion: 'Dirección', comuna: 'Comuna', mail: 'Mail' };
+  const norm = (v) => String(v || '').toLowerCase().replace(/[\s.\-+#,]/g, '');
+  const box = (title, sub, body, si, no) => `<div class="card blk" style="border-color:#c2557a;background:#fff5f8"><h2>${title}</h2><div class="small" style="margin-bottom:6px">${sub}</div>${body}
+    <div class="row" style="gap:6px;margin-top:8px"><button class="green" id="fp-si">${si}</button><button class="sec" id="fp-no">${no}</button></div></div>`;
+  const list = (ks) => ks.map((k) => `<div class="small"><span class="mute">${L[k]}:</span> <b>${esc(g[k])}</b></div>`).join('');
+  // 1) No tiene ficha: ¿guardarla?
+  if (!f) return box('📦 Mandó sus datos de envío', '¿Deseas guardar la ficha de esta clienta?', list(Object.keys(L).filter((k) => g[k])), 'Sí, guardar ficha', 'No');
+  // 2) Ya tiene ficha, pero mandó datos distintos o nuevos: ¿modificarla?
+  const cambia = Object.keys(L).filter((k) => g[k] && f[k] && norm(g[k]) !== norm(f[k]) && !(k === 'nombre'));
+  const nuevos = Object.keys(L).filter((k) => g[k] && !f[k]);
+  if (cambia.length || nuevos.length) return box('📦 Esta clienta ya tiene ficha, pero mandó datos ' + (cambia.length ? 'distintos' : 'nuevos'), '¿Deseas modificar los datos de su ficha?',
+    cambia.map((k) => `<div class="small"><span class="mute">${L[k]}:</span> <b>${esc(g[k])}</b> <span class="mute">(antes: ${esc(f[k])})</span></div>`).join('') + list(nuevos), 'Sí, modificar datos', 'No');
+  // 3) Se guardó sola al comprar: ¿está bien?
+  if (f.origen === 'Automática (datos del chat)') return box('📦 Ficha guardada automáticamente', 'Como compró, la agregué al listado de clientas con los datos que mandó. ¿Está bien?', list(Object.keys(L).filter((k) => f[k]).map((k) => (g[k] = f[k], k))), 'Sí, está bien', 'Editar');
+  return '';
 }
 function renderSide(d) {
   const s = $('#side'); if (!s) return;
-  const st = { ofrecido: 'Ofrecido, esperando respuesta', no_pagado: 'No pagado', por_revisar: 'Pago por revisar', pagado: 'Pagado', rechazado: 'No quiso' };
   const f = d.ficha; const falt = fichaFaltas(f);
-  s.innerHTML = `<div class="card blk"><h2>Ficha de la clienta</h2><div class="small mute">Usuario · le escribe a</div><div>${esc(d.contact.username ? '@' + d.contact.username : '—')} · ${esc(acct(d.contact.account_username))}</div>
-    ${f ? `<div class="small" style="margin-top:8px;white-space:pre-wrap">${esc(fichaTexto(f))}</div>` : '<p class="small mute">Todavía no tiene ficha con datos de envío.</p>'}
-    ${falt.length ? `<div class="warn" style="margin-top:6px">Para el preingreso falta: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green);font-weight:700;margin-top:6px">Datos listos para preingreso</div>'}
-    <div class="row" style="gap:6px;margin-top:8px">${f ? '<button class="sec" id="fcopy">Copiar ficha</button>' : ''}<button class="sec" id="fedit">${f ? 'Editar' : 'Crear ficha'}</button></div></div>`+`
-    ${d.openCase ? `<div class="card blk" style="border-color:var(--red)"><h2 style="color:var(--red)">Caso abierto</h2><div class="small">${esc(d.openCase.summary || '')}</div><p></p><button class="sec" id="gocase">Ver caso</button></div>` : ''}
-    <div class="card blk"><h2>Pedidos</h2>${d.orders.length ? d.orders.map((o) => `<div class="ord"><b>${esc(o.items)}</b><div class="row small"><span class="grow">${money(o.total)}</span><span class="chip">${st[o.status] || o.status}</span></div></div>`).join('') : '<div class="mute small">Sin pedidos</div>'}</div>`;
+  s.innerHTML = `${d.openCase ? `<div class="card blk" style="border-color:var(--red)"><h2 style="color:var(--red)">Caso abierto</h2><div class="small">${esc(d.openCase.summary || '')}</div><p></p><button class="sec" id="gocase">Ver caso</button></div>` : ''}
+    ${payCard(d)}
+    ${fichaPrompt(d)}
+    <div class="card blk"><h2>Datos de envío</h2>${f ? `<div><b>${esc(f.nombre || (d.contact.username ? '@' + d.contact.username : 'Sin nombre'))}</b></div>${falt.length ? `<div class="warn">Falta: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green);font-weight:700">✓ Datos completos</div>'}
+      <details class="small"${falt.length ? ' open' : ''}><summary>Ver datos</summary><div style="white-space:pre-wrap;margin-top:4px">${esc(fichaTexto(f))}</div></details>` : '<div class="small mute">Todavía no tiene ficha.</div>'}
+      <div class="row" style="gap:6px;margin-top:8px">${f ? '<button class="sec" id="fcopy">Copiar</button>' : ''}<button class="sec" id="fedit">${f ? 'Editar' : 'Crear ficha'}</button></div></div>`;
   if ($('#fcopy')) $('#fcopy').onclick = () => copy(fichaTexto(f));
-  $('#fedit').onclick = () => clientModal(f || Object.assign({ usuario: d.contact.username || '', nombre: d.contact.name || '', red: 'Instagram' }, datosDesdeMensajes(d.messages)), () => openChat(d.contact.id, true));
+  $('#fedit').onclick = () => clientModal(f || Object.assign({ usuario: d.contact.username || '', nombre: d.contact.name || '', red: isWa(d.contact) ? 'WhatsApp' : 'Instagram', telefono: isWa(d.contact) ? waNum(d.contact) : '' }, datosDesdeMensajes(d.messages)), () => openChat(d.contact.id, true));
+  pasosClick(() => openChat(d.contact.id, true));
+  if ($('#b-paynew')) $('#b-paynew').onclick = () => payNewModal(d);
+  document.querySelectorAll('[data-anular]').forEach((b) => b.onclick = (ev) => { ev.preventDefault();
+    const o = d.orders.find((x) => x.id === b.dataset.anular);
+    modal(`<h2>¿Anular este pedido?</h2><p><b>${esc(o ? o.items : '')}</b> · ${money(o ? o.total : 0)}</p><p class="small mute">Úsalo si está repetido o se registró por error. En la planilla queda en gris como ANULADO.</p><div class="row"><button class="sec grow" id="cx">No</button><button class="grow" id="ok">Sí, anular</button></div>`, (w) => {
+      $('#cx', w).onclick = () => w.remove();
+      $('#ok', w).onclick = async () => { await api('/api/orders/' + encodeURIComponent(b.dataset.anular) + '/anular', {}); w.remove(); toast('Pedido anulado'); openChat(d.contact.id, true); };
+    });
+  });
+  if ($('#fp-no')) $('#fp-no').onclick = () => { localStorage.setItem('noficha:' + d.contact.id, JSON.stringify(datosDesdeMensajes(d.messages))); renderSide(d); };
+  if ($('#fp-si') && d.ficha && d.ficha.origen === 'Automática (datos del chat)' && /está bien/.test($('#fp-si').textContent)) {
+    $('#fp-si').onclick = async () => { await api('/api/clients/' + encodeURIComponent(d.ficha.id) + '/revisada', {}); toast('Ficha revisada'); openChat(d.contact.id, true); };
+    $('#fp-no').onclick = () => clientModal(d.ficha, () => openChat(d.contact.id, true));
+  } else if ($('#fp-si')) $('#fp-si').onclick = () => { const g = datosDesdeMensajes(d.messages); const base = d.ficha || { usuario: d.contact.username || '', nombre: d.contact.name || '', red: 'Instagram' }; const m = Object.assign({}, base); for (const k of Object.keys(g)) if (g[k] && (d.ficha ? k !== 'nombre' || !m[k] : !m[k])) m[k] = g[k]; clientModal(m, () => openChat(d.contact.id, true)); };
+  document.querySelectorAll('[data-pok],[data-pno]').forEach((b) => b.onclick = async () => {
+    const no = !!b.dataset.pno; const pid = b.dataset.pok || b.dataset.pno;
+    if (no) { await api('/api/payments/' + encodeURIComponent(pid) + '/confirm', { no: true }); toast('Marcado: el pago no llegó'); openChat(d.contact.id, true); loadList(); return; }
+    const o = d.orders.find((x) => ['no_pagado', 'por_revisar', 'ofrecido'].includes(x.status));
+    const prevDue = ((d.payments || []).find((p) => p.total_due) || {}).total_due;
+    modal(`<h2>Confirmar pago</h2><label>¿Cuánto llegó? (sin puntos)</label><input id="pa" inputmode="numeric" placeholder="Ej: 20000">
+      <label>Total de la compra (sin puntos)</label><input id="pt" inputmode="numeric" value="${esc(String(prevDue || (o ? o.total : '') || ''))}" placeholder="Ej: 39990">
+      <p class="small" id="pr"></p><div class="row"><button class="sec grow" id="cx">Cancelar</button><button class="green grow" id="ok">Confirmar</button></div>`, (w) => {
+      const n = (v) => Number(String(v).replace(/[^0-9]/g, '')) || 0;
+      const upd = () => { const a = n($('#pa', w).value), t = n($('#pt', w).value); $('#pr', w).innerHTML = a && t ? (a >= t ? '✅ <b>Pago completo</b>' : '🟡 <b>Abono</b>: falta ' + money(t - a)) : ''; };
+      $('#pa', w).oninput = upd; $('#pt', w).oninput = upd; upd();
+      $('#cx', w).onclick = () => w.remove();
+      $('#ok', w).onclick = async () => { await api('/api/payments/' + encodeURIComponent(pid) + '/confirm', { amount: $('#pa', w).value, total: $('#pt', w).value }); w.remove(); toast('Pago confirmado'); openChat(d.contact.id, true); loadList(); };
+    });
+  });
   if ($('#gocase')) $('#gocase').onclick = () => { state.caseId = d.openCase.id; state.view = 'problemas'; location.hash = 'problemas'; render(); };
 }
 function orderModal(id, kind) {
@@ -396,17 +770,89 @@ function exportClients() {
     .concat(CL.map((f) => [f.usuario, f.red, f.nombre, f.rut, f.telefono, f.direccion, f.comuna, f.mail, f.obs, f.origen])));
 }
 // Lee RUT, teléfono y mail de los mensajes de la clienta para llenar la ficha
+// Lee los datos de envío que mandó la clienta (nombre, RUT, teléfono, dirección, comuna, mail)
 function datosDesdeMensajes(msgs) {
-  const txt = msgs.filter((m) => m.direction === 'in').map((m) => m.text || '').join('\n');
-  const rut = (txt.match(/\b\d{1,2}\.?\d{3}\.?\d{3}-?[\dkK]\b/) || [''])[0];
-  const tel = (txt.match(/(?:\+?56\s?)?9\s?\d{4}\s?\d{4}/) || [''])[0].replace(/\s/g, '');
-  const mail = (txt.match(/[\w.+-]+@[\w-]+\.[\w.]+/) || [''])[0];
-  return { rut, telefono: tel, mail };
+  const RUT = /\b\d{1,2}\.?\d{3}\.?\d{3}\s?-?\s?[\dkK]\b/, TEL = /(?:\+?56\s?)?9[\s.-]?\d{4}[\s.-]?\d{4}/, MAIL = /[\w.+-]+@[\w-]+\.[\w.]+/;
+  const DIR = /(\d{2,5}|depto|dpto|casa|torre|block|pasaje|psje|calle|avenida|\bav\b|villa|poblaci|sucursal|starken|#)/i;
+  const out = { rut: '', telefono: '', mail: '', nombre: '', direccion: '', comuna: '' };
+  const ins = msgs.filter((m) => m.direction === 'in' && m.text);
+  // el mensaje con más datos es el bloque de envío
+  let best = -1, bi = -1;
+  ins.forEach((m, i) => { const t = m.text; const sc = (RUT.test(t) ? 2 : 0) + (MAIL.test(t) ? 1 : 0) + (TEL.test(t) ? 1 : 0) + (t.split('\n').length > 2 ? 1 : 0); if (sc > best) { best = sc; bi = i; } });
+  if (bi < 0 || best < 2) return out;
+  const lines = (ins[bi].text.includes('\n') ? ins[bi].text.split('\n') : ins[bi].text.split(/[,;]/)).map((x) => x.replace(/^\s*(nombre|rut|tel[eé]fono|fono|celular|direcci[oó]n|destino|comuna|mail|correo|email)\s*[:.-]?\s*/i, '').trim()).filter(Boolean);
+  for (const l of lines) {
+    if (!out.mail && MAIL.test(l)) { out.mail = l.match(MAIL)[0]; continue; }
+    if (!out.rut && RUT.test(l) && l.replace(RUT, '').trim().length < 4) { out.rut = l.match(RUT)[0].replace(/\s/g, ''); continue; }
+    if (!out.telefono && TEL.test(l) && l.replace(TEL, '').replace(/\D/g, '').length < 3) { out.telefono = l.match(TEL)[0].replace(/[\s.-]/g, ''); continue; }
+    if (!out.direccion && DIR.test(l) && /[a-záéíóúñ]/i.test(l)) { out.direccion = l; continue; }
+    if (!out.nombre && /^[A-Za-zÁÉÍÓÚÑáéíóúñ'´ ]{5,60}$/.test(l) && l.trim().split(/\s+/).length >= 2 && l.trim().split(/\s+/).length <= 5) { out.nombre = l; continue; }
+    if (out.direccion && !out.comuna && /^[A-Za-zÁÉÍÓÚÑáéíóúñ ]{3,30}$/.test(l)) { out.comuna = l; continue; }
+  }
+  // comuna respondida después («¿comuna?» → «Las Condes»)
+  if (!out.comuna) {
+    const all = msgs.slice(); const qi = all.map((m, i) => (m.direction === 'out' && /comuna/i.test(m.text || '') ? i : -1)).filter((i) => i >= 0).pop();
+    if (qi !== undefined) { const a = all.slice(qi + 1).find((m) => m.direction === 'in' && /^[A-Za-zÁÉÍÓÚÑáéíóúñ ]{3,30}$/.test((m.text || '').trim())); if (a) out.comuna = a.text.trim(); }
+  }
+  return out;
 }
 
 
+// Micrófono: dicta con la voz y lo escribe en el cuadro de texto
+let micRec = null;
+function micButton(btn, ta, onDone) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  btn.onclick = () => {
+    if (!SR) { toast('Este navegador no deja dictar aquí. En el iPhone usa el micrófono 🎤 del teclado.'); ta.focus(); return; }
+    if (micRec) { micRec.stop(); return; }
+    const r = new SR(); micRec = r; r.lang = 'es-CL'; r.interimResults = true; r.continuous = true;
+    const base = ta.value ? ta.value.replace(/\s*$/, ' ') : ''; let fin = '';
+    btn.textContent = '⏹'; btn.style.background = 'var(--red)'; btn.title = 'Toca para terminar'; ta.placeholder = '🎤 Te escucho… habla y toca ⏹ para terminar';
+    r.onresult = (e) => { let inter = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) fin += t + ' '; else inter += t; } ta.value = base + fin + inter; };
+    r.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Falta permitir el micrófono: toca el candado 🔒 de la barra de dirección y permite «Micrófono».'); else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('No pude escuchar. Inténtalo de nuevo.'); };
+    r.onend = () => { micRec = null; if (document.body.contains(btn)) { btn.textContent = '🎤'; btn.style.background = ''; btn.title = 'Hablar'; ta.placeholder = ta.dataset.ph || ''; ta.value = ta.value.trim(); ta.focus(); } if (onDone) onDone(); };
+    try { r.start(); } catch (e) { micRec = null; }
+  };
+}
+
+// ---------- ASISTENTE ----------
+// Chat con el asistente de APIMar: explica cómo usar el sistema, anota mejoras y recuerda lo que le enseñan.
+async function viewAssistant() {
+  let d = await api('/api/assistant'); const admin = state.me.role === 'admin';
+  const ST = { pendiente: ['Pendiente', 'var(--amber)'], hecha: ['Hecha', 'var(--green)'], descartada: ['Descartada', 'var(--mute)'] };
+  const paint = (pending) => {
+    const msgs = d.messages.length ? d.messages.map((m) => `<div class="m ${m.role === 'user' ? 'out' : 'in'}">${esc(m.text)}${m.role === 'user' ? `<div class="meta">${m.imp_id ? '📌 guardado como mejora' : `<a href="#" data-mk="${m.id}" style="color:#fff;text-decoration:underline">Guardar como mejora</a>`}</div>` : ''}</div>`).join('')
+      : `<div class="m in">¡Hola, ${esc(state.me.name)}! Soy el Asistente de APIMar. 🤖\n\nPuedes:\n• Preguntarme cómo se hace algo («¿cómo anulo un pedido?»).\n• Pedirme una mejora o avisarme de algo que no funciona («quiero que en Pedidos se vea el teléfono»). La anoto en la lista.\n• Enseñarme algo («recuerda que los lunes no hay despacho»).</div>`;
+    $('#main').innerHTML = `<h1>🤖 Asistente</h1><div class="cols" style="grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)">
+      <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 130px);padding:0">
+        <div class="msgs" id="am">${msgs}${pending ? `<div class="m out">${esc(pending)}<div class="meta">enviando…</div></div><div class="m in mute">Pensando…</div>` : ''}</div>
+        <div class="compose"><textarea id="at" data-ph="Escribe o toca 🎤 para hablar: una pregunta, una mejora o algo que quieres que recuerde" placeholder="Escribe o toca 🎤 para hablar: una pregunta, una mejora o algo que quieres que recuerde"></textarea><button id="amic" class="sec" title="Hablar" style="font-size:20px;padding:8px 12px">🎤</button><button id="as">Enviar</button></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:14px;overflow:auto;max-height:calc(100vh - 130px)">
+        <div class="card"><h2>📌 Mejoras pedidas<span class="chip">${d.improvements.filter((i) => i.status === 'pendiente').length} pendientes</span></h2>
+          <p class="small mute">Lo que pidas aquí queda en esta lista. El programador la revisa y, cuando una mejora está lista, te aviso en este chat.</p>
+          ${d.improvements.map((i) => `<div class="ord"><div class="row"><b class="grow">#${i.num}</b><span class="chip" style="color:${ST[i.status][1]}">${ST[i.status][0]}</span></div>
+            <div class="small" style="white-space:pre-wrap">${esc(i.text)}</div>${i.note ? `<div class="small" style="color:var(--green)">✅ ${esc(i.note)}</div>` : ''}
+            <div class="small mute">${esc(i.user_name || '')} · ${dt(i.created_at)}</div>
+            ${i.status === 'pendiente' ? `<div class="row" style="gap:6px;margin-top:6px"><button class="ghost" data-is="descartada" data-id="${i.id}">Ya no la quiero</button></div>` : (i.status === 'descartada' ? `<div class="row" style="gap:6px;margin-top:6px"><button class="ghost" data-is="pendiente" data-id="${i.id}">Volver a pedirla</button></div>` : '')}</div>`).join('') || '<div class="empty">Todavía no hay mejoras pedidas</div>'}</div>
+        <div class="card"><h2>🧠 Lo que aprendí</h2><p class="small mute">Empieza tu mensaje con «recuerda que…» y lo guardo aquí.</p>
+          ${d.notes.map((n) => `<div class="row" style="padding:4px 0;border-bottom:1px solid var(--line)"><span class="small grow">${esc(n.text)}</span>${admin ? `<a href="#" class="small" data-nd="${n.id}">borrar</a>` : ''}</div>`).join('') || '<div class="empty">Nada todavía</div>'}</div>
+      </div></div>`;
+    const am = $('#am'); am.scrollTop = am.scrollHeight;
+    const send = async () => { const t = $('#at').value.trim(); if (!t) return; paint(t);
+      try { const r = await api('/api/assistant', { text: t }); d = r.state; paint(); } catch (e) { toast(e.message); paint(); $('#at').value = t; } };
+    micButton($('#amic'), $('#at'));
+    const send0 = send; $('#as').onclick = () => { if (micRec) micRec.stop(); send0(); }; $('#at').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+    if (!pending) $('#at').focus();
+    document.querySelectorAll('[data-mk]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); const r = await api('/api/assistant/mark/' + a.dataset.mk, {}); d = r.state; paint(); toast('Guardado como mejora'); });
+    document.querySelectorAll('[data-is]').forEach((b) => b.onclick = async () => { const r = await api('/api/improvements/' + b.dataset.id, { status: b.dataset.is }); d = r.state; paint(); });
+    document.querySelectorAll('[data-nd]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); const r = await api('/api/assistant/notes/' + a.dataset.nd + '/delete', {}); d = r.state; paint(); });
+  };
+  paint();
+}
+
 // ---------- DEVOLUCIONES ----------
-const LINKS = { lioren: 'https://www.lioren.cl', Starken: 'https://www.starkenpro.cl', Chilexpress: 'https://www.chilexpress.cl', 'Blue Express': 'https://www.blue.cl', 'Correos de Chile': 'https://www.correos.cl' };
+const LINKS = { lioren: 'https://www.lioren.cl', Starken: 'https://www.starkenpro.cl/login', Chilexpress: 'https://emprendedores.chilexpress.cl/home', 'Blue Express': 'https://www.blue.cl', 'Correos de Chile': 'https://www.correos.cl' };
 function refundModal(p) {
   modal(`<h2>Pedir devolución</h2><p class="small mute">Le llega una alerta a Mar para transferir y anular la boleta y el preingreso si corresponde.</p>
     <label>Clienta</label><input id="rn" value="${esc(p.name || '')}"><label>Monto a devolver</label><input id="ra" inputmode="numeric" value="${esc(p.amount || '')}">
@@ -452,10 +898,13 @@ async function viewOrders() {
   const d = await api('/api/orders'); const admin = state.me.role === 'admin';
   const col = (st) => d.orders.filter((o) => o.status === st);
   const card = (o) => {
-    const risk = o.status === 'no_pagado' && Date.now() - (o.updated_at || o.created_at) > 48 * 3600e3;
+    const risk = o.status === 'no_pagado' && !o.paid_amt && Date.now() - (o.updated_at || o.created_at) > 48 * 3600e3;
     return `<div class="ord ${risk ? 'risk' : ''}"><div class="row"><b class="grow">${esc(o.username ? '@' + o.username : (o.name || 'Clienta'))}</b><b>${money(o.pay_method === 'tarjeta' ? Math.round(o.total * 1.05) : o.total)}</b></div>
-      <div class="small">${esc(o.items)}</div><div class="small mute">escribe a ${esc(acct(o.account_username))} · ${o.pay_method ? esc(o.pay_method) : 'sin método aún'} · ${ago(o.updated_at || o.created_at)}</div>
+      <div class="small">${esc(o.items)}</div><div class="small mute">${esc(acct(o.account_username))} · ${o.pay_method ? esc(o.pay_method) : 'sin método aún'} · ${ago(o.updated_at || o.created_at)}</div>
       ${risk ? '<div class="small" style="color:var(--red);font-weight:700">Venta en riesgo: más de 2 días sin pagar</div>' : ''}
+      ${o.paid_amt && o.status !== 'pagado' ? `<div class="small" style="background:#cfe2f3;border-radius:6px;padding:3px 6px;margin-top:4px">🔵 Abonó ${money(o.paid_amt)} · falta ${money(Math.max(0, (o.total || 0) - o.paid_amt))}</div>
+        <div style="margin-top:6px;padding:8px;border:1px dashed #3d85c6;border-radius:8px"><div class="small"><b>¿${esc(o.username ? '@' + o.username : (o.name || 'La clienta'))} ya realizó su pago al 100%?</b></div>
+        <div class="row" style="gap:6px;margin-top:6px"><button class="green" data-full="${o.id}">Sí, completó su pago</button><button class="sec" data-notyet="${o.id}">No, aún no</button></div></div>` : ''}
       ${o.reminder_sent ? '<div class="small mute">Recordatorio automático enviado</div>' : ''}
       ${o.status === 'pagado' ? `<div class="small mute">Confirmado por ${esc(o.reviewed_by_name || '')} ${o.review_note ? '· ' + esc(o.review_note) : ''}</div>${preHtml(o)}` : ''}
       <div class="row" style="margin-top:8px;gap:6px">
@@ -466,7 +915,7 @@ async function viewOrders() {
   };
   const colH = (t, arr, color) => `<div class="card col"><h2 style="color:${color}">${t}<span class="chip">${arr.length} · ${money(arr.reduce((s, o) => s + (o.total || 0), 0))}</span></h2>${arr.map(card).join('') || '<div class="empty">Nada aquí</div>'}</div>`;
   const ready = col('pagado').filter((o) => !o.shipped_at);
-  $('#main').innerHTML = `<div class="row"><h1 class="grow">Pedidos</h1><span class="small mute">${ready.length} pagados por preingresar · ${ready.filter((o) => !fichaFaltas(fichaDe(o)).length).length} con datos completos</span><button class="sec" id="dl">Descargar pagados para preingreso</button></div><div class="cols">${colH('No pagados', col('no_pagado'), 'var(--amber)')}${colH('Pago por revisar', col('por_revisar'), 'var(--blue)')}${colH('Pagados', col('pagado'), 'var(--green)')}</div>`;
+  $('#main').innerHTML = `<div class="row"><h1 class="grow">Pedidos</h1><span class="small mute">${ready.length} pagados por preingresar · ${ready.filter((o) => !fichaFaltas(fichaDe(o)).length).length} con datos completos</span><button class="sec" id="dl">Descargar pagados para preingreso</button></div><div class="cols">${colH('No pagados', col('no_pagado').filter((o) => !o.paid_amt), 'var(--amber)')}${colH('Abonados', col('no_pagado').filter((o) => o.paid_amt).concat(col('por_revisar').filter((o) => o.paid_amt)), '#3d85c6')}${colH('Pago por revisar', col('por_revisar').filter((o) => !o.paid_amt), 'var(--blue)')}${colH('Pagados', col('pagado'), 'var(--green)')}</div>`;
   $('#dl').onclick = () => download('pagados_para_preingreso.csv', [['USUARIO', 'CUENTA', 'PRODUCTOS', 'TOTAL', 'NOMBRE', 'RUT', 'TELÉFONO', 'DIRECCIÓN / SUCURSAL', 'COMUNA', 'MAIL', 'OBSERVACIONES', 'FALTA', 'BOLETA', 'N° BOLETA', 'ENVÍO POR']]
     .concat(ready.map((o) => { const f = fichaDe(o) || {}; return [o.username, acct(o.account_username), o.items, o.total, f.nombre, f.rut, f.telefono, f.direccion, f.comuna, f.mail, f.obs, fichaFaltas(fichaDe(o)).join(', '), o.boleta || 'por decidir', o.boleta_folio, o.courier]; })));
   const byId = (id) => d.orders.find((x) => x.id === id);
@@ -477,6 +926,44 @@ async function viewOrders() {
   document.querySelectorAll('[data-fc]').forEach((b) => b.onclick = () => { const o = d.orders.find((x) => x.id === b.dataset.fc); copy(fichaTexto(fichaDe(o)) + '\nProductos: ' + o.items); });
   document.querySelectorAll('[data-mk]').forEach((b) => b.onclick = () => { const o = d.orders.find((x) => x.id === b.dataset.mk); clientModal({ usuario: o.username || '', nombre: o.name || '', red: 'Instagram' }, viewOrders); });
   document.querySelectorAll('[data-dv]').forEach((b) => b.onclick = () => { const o = byId(b.dataset.dv); refundModal({ name: o.username ? '@' + o.username : (o.name || ''), amount: pagado(o), order_id: o.id, contact_id: o.contact_id }); });
+  document.querySelectorAll('[data-full]').forEach((b) => b.onclick = () => { const o = byId(b.dataset.full); const falta = Math.max(0, (o.total || 0) - (o.paid_amt || 0));
+    modal(`<h2>Pago completo</h2><p>¿Confirmas que <b>${esc(o.username ? '@' + o.username : (o.name || 'la clienta'))}</b> pagó lo que faltaba (<b>${money(falta)}</b>)? El pedido pasa a <b>Pagados</b>.</p>
+      <label>Cómo pagó</label><select id="fk"><option value="transferencia">Transferencia</option><option value="mercadopago">Mercado Pago</option><option value="efectivo">Efectivo</option><option value="tarjeta">Tarjeta</option></select><p></p>
+      <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Sí, completó su pago</button></div>`, (w) => {
+      $('#no', w).onclick = () => w.remove();
+      $('#si', w).onclick = async () => { try { const okP = await guardarPago($('#si', w), o.contact_id, { kind: $('#fk', w).value, amount: String(falta), total: String(o.total || ''), order_id: o.id, ref: 'Pago completo (marcado en Pedidos)' }); if (!okP) return; w.remove(); toast('Pago completo: pasó a Pagados'); viewOrders(); } catch (e) { toast(e.message); } };
+    }); });
+  document.querySelectorAll('[data-notyet]').forEach((b) => b.onclick = () => toast('Queda en Abonados hasta que pague el resto'));
+  document.querySelectorAll('[data-mkb]').forEach((b) => b.onclick = async () => { const o = byId(b.dataset.mkb);
+    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
+    if (o.boleta !== 'si') await api('/api/orders/' + o.id + '/boleta', { decision: 'si' });
+    await copy(textoLioren(o)); confirmGo('Realizar boleta', 'Copié los datos de la boleta. En Lioren entra a <b>Emitir boleta</b> y toca tu favorito <b>«Rellenar con APIMar»</b> (en EMISOR llena los datos de la clienta; en DETALLE, el producto y el precio). Revisa y emite. Después anota el N° de boleta aquí.' + (localStorage.getItem('bm_ok') ? '' : '<br><br>¿Todavía no tienes el favorito? Está en <b>Ajustes › Lioren</b>.'), LINKS.lioren, viewOrders); });
+  document.querySelectorAll('[data-notyet]').forEach((b) => b.onclick = () => toast('Queda en Abonados hasta que pague el resto'));
+  document.querySelectorAll('[data-mkb]').forEach((b) => b.onclick = async () => { const o = byId(b.dataset.mkb);
+    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
+    if (o.boleta !== 'si') await api('/api/orders/' + o.id + '/boleta', { decision: 'si' });
+    await copy(textoLioren(o)); confirmGo('Realizar boleta', 'Copié los datos de la boleta. En Lioren entra a <b>Emitir boleta</b> y toca tu favorito <b>«Rellenar con APIMar»</b> (en EMISOR llena los datos de la clienta; en DETALLE, el producto y el precio). Revisa y emite. Después anota el N° de boleta aquí.' + (localStorage.getItem('bm_ok') ? '' : '<br><br>¿Todavía no tienes el favorito? Está en <b>Ajustes › Lioren</b>.'), LINKS.lioren, viewOrders); });
+  document.querySelectorAll('[data-pre]').forEach((b) => b.onclick = () => { const o = byId(b.dataset.pre);
+    if (fichaFaltas(fichaDe(o)).length) { toast('Faltan datos en la ficha: ' + fichaFaltas(fichaDe(o)).join(', ')); return; }
+    const CO = ['Blue Express', 'Chilexpress', 'Starken', 'Correos de Chile'];
+    modal(`<h2>Realizar preingreso</h2><p class="small mute">${esc(o.username ? '@' + o.username : (o.name || ''))} · ${esc(o.items || '')}</p><label>¿Por cuál empresa se envía?</label>
+      ${CO.map((c, i) => `<label style="display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0"><input type="radio" name="co" value="${c}" ${o.courier === c || (!o.courier && i === 0) ? 'checked' : ''} style="width:auto"> ${c}</label>`).join('')}
+      <p class="small mute">Al continuar copio los datos de envío y abro la página de la empresa para pegarlos.</p>
+      <button id="cl" style="width:100%;margin-bottom:8px">🤖 Que lo haga Claude (Starken o Chilexpress)</button>
+      <p class="small mute" style="margin-top:0">Queda en la cola de Claude. Cuando quieras, dile a Claude: «haz los preingresos de la cola».</p>
+      <div class="row"><button class="sec grow" id="no">Cancelar</button><button class="green grow" id="si">Lo hago yo: copiar datos y abrir</button></div>`, (w) => {
+      $('#no', w).onclick = () => w.remove();
+      $('#cl', w).onclick = async () => { const c = $('input[name=co]:checked', w).value;
+        if (!['Starken', 'Chilexpress'].includes(c)) { toast('Claude hace los preingresos de Starken y Chilexpress. Elige una de esas dos.'); return; }
+        try { await api('/api/orders/' + o.id + '/claude-queue', { courier: c }); } catch (e) { toast(e.message); return; }
+        w.remove(); toast('🤖 En la cola de Claude (' + c + '). Dile a Claude: «haz los preingresos de la cola».'); viewOrders(); };
+      $('#si', w).onclick = async () => { const c = $('input[name=co]:checked', w).value; await copy(textoEnvio(o, c)); await api('/api/orders/' + o.id + '/courier', { courier: c }); window.open(LINKS[c], '_blank', 'noopener'); w.remove(); toast('Datos copiados: pégalos en ' + c + '. Cuando termines, toca «Marcar preingresado».'); viewOrders(); };
+    }); });
+  document.querySelectorAll('[data-unq]').forEach((b) => b.onclick = async (e) => { e.preventDefault(); await api('/api/orders/' + b.dataset.unq + '/claude-queue', { undo: true }); viewOrders(); });
+  document.querySelectorAll('[data-urec]').forEach((b) => b.onclick = () => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+    inp.onchange = async () => { const f = inp.files[0]; if (!f) return; try { const img = await fotoLiviana(f); await api('/api/orders/' + b.dataset.urec + '/receipt', { image: img }); toast('Foto guardada'); viewOrders(); } catch (e) { toast(e.message); } }; inp.click(); });
+  document.querySelectorAll('[data-srec]').forEach((b) => b.onclick = async () => { b.disabled = true; try { await api('/api/orders/' + b.dataset.srec + '/send-receipt', {}); toast('📸 Comprobante enviado a la clienta'); viewOrders(); } catch (e) { toast(e.message); b.disabled = false; } });
+  pasosClick(viewOrders);
   document.querySelectorAll('[data-sh]').forEach((b) => b.onclick = async () => { await api('/api/orders/' + b.dataset.sh + '/shipped', { undo: !!b.dataset.undo }); viewOrders(); });
   document.querySelectorAll('[data-a]').forEach((b) => b.onclick = async () => {
     let note = '';
@@ -484,24 +971,46 @@ async function viewOrders() {
     try { await api('/api/orders/' + b.dataset.id + '/' + b.dataset.a, { note }); viewOrders(); } catch (e) { toast(e.message); }
   });
 }
+function fotoLiviana(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onerror = () => rej(new Error('No se pudo leer la foto')); r.onload = () => { const im = new Image(); im.onerror = () => rej(new Error('La foto no es válida')); im.onload = () => { const k = Math.min(1, 1400 / Math.max(im.width, im.height)); const cv = document.createElement('canvas'); cv.width = Math.round(im.width * k); cv.height = Math.round(im.height * k); cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); res(cv.toDataURL('image/jpeg', 0.82)); }; im.src = r.result; }; r.readAsDataURL(file); }); }
 function fichaDe(o) { return o && o.f_id ? { nombre: o.f_nombre, rut: o.f_rut, telefono: o.f_telefono, direccion: o.f_direccion, comuna: o.f_comuna, mail: o.f_mail, obs: o.f_obs } : null; }
 function pagado(o) { return o.pay_method === 'tarjeta' ? Math.round(o.total * 1.05) : o.total; }
+const LIOREN_BM = __LIOREN_BM__;
 function textoLioren(o) { const f = fichaDe(o) || {};
-  return ['BOLETA', 'Nombre: ' + (f.nombre || ''), 'RUT: ' + (f.rut || ''), 'Dirección: ' + (f.direccion || ''), 'Comuna: ' + (f.comuna || ''), 'Mail: ' + (f.mail || ''), 'Detalle: ' + (o.items || ''), 'Total: ' + money(pagado(o))].join('\n'); }
+  const j = { producto: o.items || '', total: pagado(o), nombre: f.nombre || '', rut: f.rut || '', direccion: f.direccion || '', comuna: f.comuna || '', mail: f.mail || '' };
+  return ['APIMAR:' + JSON.stringify(j), 'BOLETA', 'Nombre: ' + (f.nombre || ''), 'RUT: ' + (f.rut || ''), 'Dirección: ' + (f.direccion || ''), 'Comuna: ' + (f.comuna || ''), 'Mail: ' + (f.mail || ''), 'Detalle: ' + (o.items || ''), 'Total: ' + money(pagado(o))].join('\n'); }
 function textoEnvio(o, courier) { const f = fichaDe(o) || {};
   const valor = courier === 'Starken' ? 50000 : pagado(o);
   return ['ENVÍO POR ' + courier.toUpperCase(), 'Nombre: ' + (f.nombre || ''), 'RUT: ' + (f.rut || ''), 'Teléfono: ' + (f.telefono || ''), 'Mail: ' + (f.mail || ''), 'Dirección o sucursal: ' + (f.direccion || ''), 'Comuna: ' + (f.comuna || ''),
     'Contenido: ' + (o.items || ''), 'Valor declarado: ' + money(valor)].concat(o.boleta_folio ? ['Boleta N°: ' + o.boleta_folio] : []).concat(f.obs ? ['Obs: ' + f.obs] : []).join('\n'); }
+// Mensaje listo para pegar en el Claude del computador (el que maneja Chrome), para que haga el preingreso
+const SECCION = { Chilexpress: 'la sección EMPRENDEDORES (siempre Emprendedores, no la de personas)', Starken: 'Starken Pro', 'Blue Express': 'la sección de empresas / emprendedores', 'Correos de Chile': 'la sección de empresas' };
+function textoClaude(o, courier) {
+  return ['Hola Claude. Toma el control del navegador y haz este PREINGRESO de envío en ' + courier + ', como los de la semana pasada.', '',
+    'PASOS:', '1. Abre ' + LINKS[courier] + ' y entra a ' + (SECCION[courier] || 'la sección de empresas') + '.', '2. Si pide iniciar sesión, espera: yo entro con mi usuario y te aviso.', '3. Crea un envío nuevo y llena los campos con estos datos, tal cual están escritos.', '4. ANTES de confirmar o pagar, detente y muéstrame el resumen para que yo lo revise.', '5. Cuando quede hecho, dime el número de orden o de seguimiento.', '',
+    'DATOS DEL DESTINATARIO:', textoEnvio(o, courier).split('\n').slice(1).join('\n'), '',
+    'Si falta algún dato o un campo no calza, pregúntame antes de inventar.'].join('\n');
+}
 function preHtml(o) {
   const admin = state.me.role === 'admin'; const falt = fichaFaltas(fichaDe(o)); let h = '';
   h += falt.length ? `<div class="warn">Faltan datos: ${esc(falt.join(', '))}</div>` : '<div class="small" style="color:var(--green)">Datos completos</div>';
-  if (!o.boleta) h += admin ? `<div class="row" style="gap:6px;margin-top:6px"><b class="small grow">¿Se hace boleta?</b><button class="sec" data-bo="si" data-id="${o.id}">Sí</button><button class="sec" data-bo="no" data-id="${o.id}">No</button></div>` : '<div class="small mute">Boleta: esperando que Mar decida</div>';
+  if (!o.boleta) h += admin ? `<div style="margin-top:8px;padding:8px;border:1px dashed var(--green);border-radius:8px"><div class="small"><b>1) ¿Quieres hacer boleta a ${esc(o.username ? '@' + o.username : (o.name || 'esta clienta'))}?</b></div><div class="row" style="gap:6px;margin-top:6px"><button class="green" data-bo="si" data-id="${o.id}">Sí, hacer boleta</button><button class="sec" data-bo="no" data-id="${o.id}">No</button></div></div>` : '<div class="small mute">Boleta: esperando que Mar decida</div>';
   else if (o.boleta === 'no') h += `<div class="small mute">Sin boleta (decidió Mar)${admin ? ` · <a href="#" data-bo="" data-id="${o.id}">cambiar</a>` : ''}</div>`;
   else h += `<div class="small"><b>Con boleta</b>${o.boleta_folio ? ' · N° ' + esc(o.boleta_folio) : ' · falta hacerla en Lioren'}${admin ? ` · <a href="#" data-bo="" data-id="${o.id}">cambiar</a>` : ''}</div>
-    <div class="row" style="gap:6px;margin-top:4px"><button class="sec" data-li="${o.id}">Copiar para Lioren</button><button class="sec" data-fo="${o.id}">${o.boleta_folio ? 'Cambiar N°' : 'Anotar N° de boleta'}</button></div>`;
-  h += `<div class="row" style="gap:6px;margin-top:6px"><select data-cr="${o.id}"><option value="">Copiar para preingreso en…</option>${['Starken', 'Chilexpress', 'Blue Express', 'Correos de Chile'].map((c) => `<option>${c}</option>`).join('')}</select></div>`;
+    <div class="row" style="gap:6px;margin-top:4px">${o.boleta_folio ? '' : `<button class="green" data-mkb="${o.id}">🧾 Realizar boleta</button>`}<button class="sec" data-fo="${o.id}">${o.boleta_folio ? 'Cambiar N°' : 'Anotar N° de boleta'}</button></div>`;
+  // 2) El preingreso viene después de decidir la boleta (y de hacerla, si es con boleta)
+  if (o.boleta === 'no' || (o.boleta === 'si' && o.boleta_folio)) h += `<div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><button class="${o.shipped_at ? 'sec' : 'green'}" data-pre="${o.id}">📦 ${o.boleta ? '2) ' : ''}Realizar preingreso</button></div>`;
+  else if (o.boleta === 'si') h += '<div class="small mute" style="margin-top:6px">Después de hacer la boleta y anotar su N°, aparece «Realizar preingreso».</div>';
   if (o.courier) h += `<div class="small mute">Envío por ${esc(o.courier)}</div>`;
-  if (o.shipped_at) h += `<div class="small" style="color:var(--green);font-weight:700">Preingresado ${dt(o.shipped_at)}</div>`;
+  if (o.claude_queue && !o.shipped_at) h += `<div class="small" style="color:#6b4bd6;font-weight:700;margin-top:6px">🤖 En la cola de Claude · ${esc(o.courier || '')} <a href="#" data-unq="${o.id}">quitar</a></div>`;
+  if (o.shipped_at) h += pasosHtml(o) + (o.tracking ? `<div class="small mute">N° de seguimiento: ${esc(o.tracking)}</div>` : '');
+  if (o.shipped_at) {
+    const wa = o.c_platform === 'whatsapp' || String(o.c_id || '').startsWith('wa:');
+    const img = o.receipt_id ? '/media/' + o.receipt_id + '.jpg' : '';
+    h += `<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center">${img ? `<a href="${img}" target="_blank"><img src="${img}" style="width:44px;height:44px;object-fit:cover;border-radius:8px;border:1px solid var(--line)"></a>` : ''}
+      ${img ? (wa ? `<a class="btn-wsp" href="${img}" download="comprobante.jpg">Descargar comprobante</a><a class="btn-wsp" href="https://wa.me/${esc(String(o.c_phone || o.c_id || '').replace(/\D/g, ''))}" target="_blank" rel="noopener">Responder por WhatsApp</a>`
+        : `<button class="${o.receipt_sent_at ? 'sec' : 'green'}" data-srec="${o.id}">📸 ${o.receipt_sent_at ? 'Reenviar' : 'Enviar'} foto del comprobante</button>`) : ''}
+      <button class="ghost" data-urec="${o.id}">${img ? 'Cambiar foto' : '📷 Subir foto del comprobante'}</button></div>`;
+  }
   return h;
 }
 function prompt2() { const v = window.prompt('¿Dónde viste el pago? (ej: Mercado Pago, BancoEstado, Tarjeta)', 'Transferencia revisada'); return v; }
@@ -510,28 +1019,34 @@ function prompt2() { const v = window.prompt('¿Dónde viste el pago? (ej: Merca
 async function viewCases(status) {
   status = status || 'abierto';
   const d = await api('/api/cases?status=' + status);
-  $('#main').innerHTML = `<h1>Problemas</h1><div class="case"><div class="card" style="padding:0"><div class="filters"><button data-s="abierto" class="${status === 'abierto' ? 'on' : ''}">Abiertos</button><button data-s="resuelto" class="${status === 'resuelto' ? 'on' : ''}">Resueltos</button></div>
+  $('#main').innerHTML = `<h1>Problemas</h1><div class="case"><div class="card" style="padding:0"><div class="filters"><button data-s="abierto" class="${status === 'abierto' ? 'on' : ''}">Abiertos</button><button data-s="resuelto" class="${status === 'resuelto' ? 'on' : ''}">Resueltos</button><button data-s="error" class="${status === 'error' ? 'on' : ''}">Por error</button></div>
+    ${status === 'abierto' && state.me && state.me.role === 'admin' && d.cases.length ? '<div style="padding:8px 12px"><button class="sec" id="rchk" style="width:100%">Revisar otra vez con las reglas nuevas</button></div>' : ''}
     ${d.cases.map((k) => `<div class="item ${k.id === state.caseId ? 'on' : ''}" data-id="${k.id}"><div class="row"><b class="grow">${esc(k.username ? '@' + k.username : (k.name || 'Clienta'))}</b><span class="small mute">${ago(k.created_at)}</span></div>
-    <div class="row" style="gap:5px;margin:3px 0"><span class="chip problema">${esc(d.types[k.type] || k.type)}</span><span class="chip ig">${esc(acct(k.account_username))}</span></div><div class="t">${esc(k.summary || '')}</div></div>`).join('') || '<div class="empty">Sin casos 🎉</div>'}</div>
+    <div class="row" style="gap:5px;margin:3px 0"><span class="chip problema">${esc(d.types[k.type] || k.type)}</span>${String(k.contact_id).startsWith('wa:') ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">${esc(acct(k.account_username))}</span>`}</div><div class="t">${esc(k.summary || '')}</div></div>`).join('') || '<div class="empty">Sin casos 🎉</div>'}</div>
     <div class="card" id="cdet"><div class="empty">Elige un caso</div></div></div>`;
-  document.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => viewCases(b.dataset.s));
+  document.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => { state.caseId = null; viewCases(b.dataset.s); });
+  if ($('#rchk')) $('#rchk').onclick = async () => {
+    if (!window.confirm('Se revisan otra vez los casos abiertos. Los que no parezcan un problema pasan a «Por error» (los puedes ver en esa pestaña). ¿Seguir?')) return;
+    try { const r = await api('/api/cases/recheck', {}); toast(r.moved ? r.moved + ' de ' + r.checked + ' casos pasaron a «Por error»' : 'Los ' + r.checked + ' casos abiertos siguen pareciendo problemas'); state.caseId = null; viewCases('abierto'); } catch (e) { toast(e.message); }
+  };
   document.querySelectorAll('.item[data-id]').forEach((i) => i.onclick = () => { state.caseId = i.dataset.id; openCase(i.dataset.id); document.querySelectorAll('.item').forEach((x) => x.classList.toggle('on', x === i)); });
   if (state.caseId) openCase(state.caseId);
 }
 async function openCase(id) {
   let d; try { d = await api('/api/cases/' + id); } catch (e) { return; }
   const k = d.case;
-  $('#cdet').innerHTML = `<div class="row"><h2 class="grow">${esc(k.username ? '@' + k.username : (k.name || 'Clienta'))}</h2><span class="chip ig">escribe a ${esc(acct(k.account_username))}</span></div>
+  $('#cdet').innerHTML = `<div class="row"><h2 class="grow">${esc(k.username ? '@' + k.username : (k.name || 'Clienta'))}</h2>${String(k.contact_id).startsWith('wa:') ? '<span class="chip wsp">WhatsApp · se responde en la app</span>' : `<span class="chip ig">${esc(acct(k.account_username))}</span>`}</div>
     <label>Tipo de problema</label><select id="ty">${Object.entries(d.types).map(([a, b]) => `<option value="${a}" ${k.type === a ? 'selected' : ''}>${b}</option>`).join('')}</select>
     <label>Resumen</label><div>${esc(k.summary || '')}</div>
     <h2 style="margin-top:18px">Línea de tiempo</h2>${d.events.map((e) => `<div class="ev"><b>${esc(e.title)}</b><span class="small mute">${dt(e.ts)}${e.user_name ? ' · ' + esc(e.user_name) : ''}</span><div class="small">${esc(e.detail || '')}</div></div>`).join('')}
     ${k.status === 'abierto' ? `<label>Agregar avance</label><input id="et" placeholder="Ej: Se llamó a Starken, dicen que llega el lunes"><p></p>
-    <div class="row"><button class="sec" id="add">Agregar avance</button><button class="sec" id="chat">Ir al chat</button><button class="sec" id="dev">Pedir devolución</button><span class="grow"></span><button class="green" id="res">Marcar resuelto</button></div>` : '<p class="mute">Caso resuelto</p>'}`;
+    <div class="row"><button class="sec" id="add">Agregar avance</button><button class="sec" id="chat">Ir al chat</button><button class="sec" id="dev">Pedir devolución</button><span class="grow"></span><button class="sec" id="err">No era problema</button><button class="green" id="res">Marcar resuelto</button></div>` : `<p class="mute">${k.status === 'error' ? 'Catalogado por error: no era un problema' : 'Caso resuelto'}</p>`}`;
   $('#ty').onchange = async (e) => { await api('/api/cases/' + id + '/type', { type: e.target.value }); toast('Tipo cambiado'); };
   if ($('#add')) $('#add').onclick = async () => { const t = $('#et').value.trim(); if (!t) return; await api('/api/cases/' + id + '/event', { title: t }); openCase(id); };
-  if ($('#res')) $('#res').onclick = async () => { const t = window.prompt('¿Cómo se resolvió?', ''); if (t === null) return; await api('/api/cases/' + id + '/resolve', { detail: t }); state.caseId = null; viewCases(); };
+  if ($('#res')) $('#res').onclick = async () => { const t = window.prompt('¿Cuál fue la solución?', ''); if (t === null) return; await api('/api/cases/' + id + '/resolve', { detail: t }); state.caseId = null; viewCases(); };
+  if ($('#err')) $('#err').onclick = async () => { await api('/api/cases/' + id + '/error', {}); toast('Marcado como «no era problema»'); state.caseId = null; viewCases(); };
   if ($('#dev')) $('#dev').onclick = () => refundModal({ name: k.username ? '@' + k.username : (k.name || ''), contact_id: k.contact_id, case_id: k.id });
-  if ($('#chat')) $('#chat').onclick = () => { state.contactId = k.contact_id; state.view = 'bandeja'; location.hash = 'bandeja'; render(); };
+  if ($('#chat')) $('#chat').onclick = () => { state.contactId = k.contact_id; state.canal = String(k.contact_id).startsWith('wa:') ? 'whatsapp' : 'instagram'; state.view = 'bandeja'; location.hash = 'bandeja'; render(); };
 }
 
 // ---------- RETIROS ----------
@@ -607,9 +1122,38 @@ function personCard(u, d) {
 async function viewAlerts() {
   const d = await api('/api/alerts');
   const icon = { devolucion: '💸', lento: '🐢', problema: '🔴', pedido: '🛍️', pago: '🧾', pagado: '✅', riesgo: '⚠️', retiro: '📦' };
-  $('#main').innerHTML = `<div class="row"><h1 class="grow">Alertas</h1><button class="sec" id="seen">Marcar todo como visto</button></div><div class="card" style="padding:0">${d.alerts.map((a) => `<div class="alert ${a.seen ? '' : 'new'}" data-l="${esc(a.link)}" style="cursor:pointer"><div class="row"><span>${icon[a.kind] || '•'}</span><span class="grow">${esc(a.text)}</span><span class="small mute">${dt(a.ts)}</span></div></div>`).join('') || '<div class="empty">Sin alertas</div>'}</div>`;
-  $('#seen').onclick = async () => { await api('/api/alerts/seen', {}); state.alerts = 0; viewAlerts(); paintBadges(); };
-  document.querySelectorAll('.alert').forEach((a) => a.onclick = () => { const [v, id] = (a.dataset.l || '').split(':'); if (!v) return; if (v === 'problemas' && id) state.caseId = id; state.view = v; location.hash = v; render(); });
+  state.alerts = d.total; paintBadges();
+  $('#main').innerHTML = `<div class="row"><h1 class="grow">Alertas <span class="chip">${d.total} pendientes</span></h1>${d.alerts.length ? '<button class="sec" id="alltodo">✓ Marcar todas como resueltas</button>' : ''}</div>
+    <p class="small mute">Toca una alerta para <b>ver la conversación</b> y decidir si está resuelta. O toca <b>✓ Resuelto</b> para sacarla directo de la lista.</p>
+    <div class="card" style="padding:0">${d.alerts.map((a) => `<div class="alert ${a.seen ? '' : 'new'}" data-id="${a.id}"><div class="row"><span>${icon[a.kind] || '•'}</span><span class="grow al-open" data-l="${esc(a.link)}" style="cursor:pointer">${esc(a.text)}</span><span class="small mute">${dt(a.ts)}</span><button class="al-ok" data-id="${a.id}" style="background:var(--green);white-space:nowrap">✓ Resuelto</button></div></div>`).join('') || '<div class="empty">🎉 No hay alertas pendientes</div>'}</div>`;
+  const done = async (id, row) => { const r = await api('/api/alerts/' + id + '/done', {}); state.alerts = r.total; paintBadges(); return r; };
+  document.querySelectorAll('.al-ok').forEach((b) => b.onclick = async () => { b.disabled = true; const r = await done(b.dataset.id); const row = b.closest('.alert'); row.remove(); const ch = document.querySelector('h1 .chip'); if (ch) ch.textContent = r.total + ' pendientes'; if (!document.querySelector('.alert')) viewAlerts(); });
+  if ($('#alltodo')) $('#alltodo').onclick = () => modal(`<h2>¿Marcar las ${d.total} alertas como resueltas?</h2><p>Se van a sacar todas de la lista.</p><div class="row" style="justify-content:flex-end"><button class="ghost" id="mno">No</button><button id="msi">Sí, limpiar todas</button></div>`, (m) => { m.querySelector('#mno').onclick = () => m.remove(); m.querySelector('#msi').onclick = async () => { await done('todas'); m.remove(); viewAlerts(); }; });
+  // Al tocar una alerta se ve la conversación ahí mismo, para decidir si está resuelta o no
+  const NOMBRE = { bandeja: 'la Bandeja', pedidos: 'Pedidos', problemas: 'Problemas', retiros: 'Retiros', devoluciones: 'Devoluciones' };
+  document.querySelectorAll('.al-open').forEach((el) => el.onclick = async () => {
+    const a = d.alerts.find((x) => x.id === el.closest('.alert').dataset.id); if (!a) return;
+    const sec = String(a.link || '').split(':')[0];
+    let conv = '<div class="empty">Esta alerta no tiene una conversación asociada.</div>', who = '';
+    if (a.contact_id) {
+      try {
+        const c = await api('/api/contacts/' + encodeURIComponent(a.contact_id) + '?visto=0');
+        who = c.contact.username ? '@' + c.contact.username : (c.contact.name || '');
+        conv = c.messages.slice(-40).map((m) => msgHtml(m)).join('') || '<div class="empty">Sin mensajes</div>';
+      } catch (e) { conv = '<div class="empty">No se pudo cargar la conversación.</div>'; }
+    }
+    modal(`<h2>${icon[a.kind] || '•'} ${esc(a.text)}</h2>${who ? `<p class="small mute">Conversación con ${esc(who)}</p>` : ''}
+      <div class="msgs" id="alconv" style="max-height:50vh;border:1px solid var(--line);border-radius:12px">${conv}</div>
+      <p style="margin:14px 0 8px"><b>¿Este caso ya está resuelto?</b></p>
+      <div class="row" style="flex-wrap:wrap;gap:8px"><button id="alsi" style="background:var(--green)">✓ Sí, resuelto</button><button class="sec" id="alno">No, dejar pendiente</button><span class="grow"></span>${a.contact_id ? '<button class="ghost" id="alchat">Abrir chat para responder</button>' : (NOMBRE[sec] ? `<button class="ghost" id="algo">Ir a ${NOMBRE[sec]}</button>` : '')}</div>`, (m) => {
+      m.querySelector('.card').style.cssText += ';width:680px;max-width:96vw';
+      const cv = m.querySelector('#alconv'); cv.scrollTop = cv.scrollHeight; watchMedia(cv);
+      m.querySelector('#alsi').onclick = async () => { await done(a.id); m.remove(); viewAlerts(); };
+      m.querySelector('#alno').onclick = () => m.remove();
+      if (m.querySelector('#alchat')) m.querySelector('#alchat').onclick = () => { m.remove(); go('bandeja:' + a.contact_id); };
+      if (m.querySelector('#algo')) m.querySelector('#algo').onclick = () => { m.remove(); go(a.link); };
+    });
+  });
 }
 
 // ---------- AJUSTES (solo Mar) ----------
@@ -617,22 +1161,112 @@ async function viewSettings() {
   const [a, u, s] = await Promise.all([api('/api/accounts'), api('/api/users'), api('/api/settings')]);
   const q = new URLSearchParams(location.hash.split('?')[1] || '');
   $('#main').innerHTML = `<h1>Ajustes</h1>
+    <div class="card" style="margin-bottom:14px"><h2>🧾 Lioren: botón «Rellenar con APIMar»</h2>
+    <p class="small">Llena solo el formulario de boleta de Lioren con los datos de la ficha. Tú revisas y emites. Sin costo extra.</p>
+    <p class="small"><b>Para instalarlo (una vez):</b> en Chrome muestra la barra de favoritos (Ctrl+Shift+B, o Cmd+Shift+B en Mac) y <b>arrastra</b> este botón hasta la barra:</p>
+    <p><a id="bmlink" class="btn" style="display:inline-block;padding:8px 14px;background:var(--green);color:#fff;border-radius:10px;text-decoration:none;font-weight:700">🧾 Rellenar con APIMar</a></p>
+    <p class="small mute">Uso: en Pedidos toca «Realizar boleta» (copia los datos) → en Lioren abre Emitir boleta → toca el favorito en EMISOR y otra vez en DETALLE. La primera vez Chrome pregunta si Lioren puede leer lo copiado: toca «Permitir».</p></div>
     ${q.get('ok') ? `<div class="card" style="border-color:var(--green);margin-bottom:14px">✅ Cuenta @${esc(q.get('ok'))} conectada</div>` : ''}
     ${q.get('error') ? `<div class="card" style="border-color:var(--red);margin-bottom:14px">No se pudo conectar: ${esc(q.get('error'))}</div>` : ''}
     <div class="card" style="margin-bottom:14px"><h2>Cuentas de Instagram</h2>
     ${a.accounts.map((x) => `<div class="row" style="padding:6px 0"><span class="chip ig">@${esc(x.username || x.id)}</span><span class="small mute grow">${x.token_expires ? 'permiso vence ' + new Date(x.token_expires).toLocaleDateString('es-CL') : 'conectada, el permiso no vence'}</span></div>`).join('') || '<p class="mute">Ninguna conectada todavía.</p>'}
     <p class="small mute">Presiona el botón, entra con tu Facebook o Instagram y marca las cuentas de Instagram de la tienda. Puedes marcar las dos de una vez.</p>
-    <button class="sec" id="imp48" ${a.accounts.length ? '' : 'disabled'}>Traer chats de hoy y ayer</button> <button id="conn" ${a.appIdSet && a.secretSet ? '' : 'disabled'}>Conectar cuenta de Instagram</button>
+    <select id="impd" style="width:auto"><option value="48">de hoy y ayer</option><option value="168">de la última semana</option><option value="720">del último mes</option><option value="2160">de los últimos 3 meses</option><option value="4380" selected>de los últimos 6 meses</option><option value="8760">del último año</option></select> <button class="sec" id="imp48" ${a.accounts.length ? '' : 'disabled'}>Traer chats</button> <button class="sec" id="whk" ${a.accounts.length ? '' : 'disabled'}>Revisar avisos de mensajes nuevos</button> <button class="sec" id="diag" ${a.accounts.length ? '' : 'disabled'}>Diagnóstico</button> <button id="conn" ${a.appIdSet && a.secretSet ? '' : 'disabled'}>Conectar cuenta de Instagram</button>
     ${a.appIdSet && a.secretSet ? '' : '<p class="small" style="color:var(--red)">Falta la clave secreta de la app o la configuración de inicio de sesión en Cloudflare.</p>'}
     <p class="small mute">Datos para la app de Meta · Redirect: <code>${esc(a.redirect)}</code> · Webhook: <code>${esc(a.webhook)}</code> · Palabra de verificación: <code>${esc(a.verify || 'aparece cuando esté la clave secreta')}</code> <button class="cp" id="cpv">Copiar</button> · IA para resumir problemas: ${a.aiSet ? 'activa' : 'no conectada (usa palabras clave)'}</p></div>
+    <div class="card" style="margin-bottom:14px"><h2>Respuestas automáticas</h2>
+      <p class="small mute">Solo Instagram. Se manda <b>una sola respuesta al empezar la conversación</b> (cuando la clienta escribe por primera vez, o vuelve después de las horas que pongas). Después responde una persona. Si un recuadro queda vacío, en ese caso no se manda nada. No pongas precios.</p>
+      <p class="small mute">Para no sonar a robot: escribe <b>varias versiones</b> separadas por una línea con <code>---</code> y el sistema elige una al azar. Escribe <code>{nombre}</code> donde quieras el nombre de la clienta.</p>
+      <label class="row" style="gap:8px;margin:6px 0"><input type="checkbox" id="wlon" style="width:auto" ${s.welcome_on ? 'checked' : ''}> <b>Activadas</b> <span class="small mute">(las de «problema» y «clienta molesta» funcionan siempre)</span></label>
+      ${(s.replies || []).map((r) => `<div style="margin-top:14px"><b>${esc(r.title)}</b><div class="small mute">${esc(r.hint)}</div><textarea class="rpl" data-k="${esc(r.key)}" rows="4" placeholder="Escribe aquí la respuesta…">${esc(r.text || '')}</textarea></div>`).join('')}
+      <div class="row" style="margin-top:10px"><span>Considerar conversación nueva después de</span><input id="wlgap" type="number" min="1" max="168" style="width:90px" value="${esc(s.welcome_gap_h || '12')}"><span>horas sin hablar</span><span class="grow"></span><button class="sec" id="opn">Ver cómo empiezan las conversaciones</button><button id="svwl">Guardar respuestas</button></div></div>
+    ${s.export_url ? `<div class="card" style="margin-bottom:14px"><h2>Planilla «Ventas fuera de live»</h2><p class="small mute">La pestaña VENTAS FUERA DE LIVE de la planilla CHILE se llena sola cada 1 minuto con los pedidos y pagos de APIMar. Se instala una sola vez:</p>
+      <ol class="small"><li>En la planilla, menú <b>Extensiones → Apps Script</b>.</li><li>Borra lo que haya y pega el código (botón de abajo).</li><li>Toca <b>Guardar</b> 💾, elige la función <b>instalar</b> arriba y toca <b>Ejecutar</b>.</li><li>Google pide permiso: <b>Revisar permisos → tu cuenta → Configuración avanzada → Ir al proyecto → Permitir</b>.</li></ol>
+      <button class="sec" id="cpgs">Copiar código para la planilla</button></div>` : ''}
+    <div class="card" style="margin-bottom:14px"><h2>Mercado Pago</h2>${s.mp_set ? '<p style="color:var(--green)"><b>Clave guardada.</b> En cada chat está el botón «Mandar link de Mercado Pago».</p><button class="sec" id="mpchk">Probar conexión con Mercado Pago</button>' : '<p style="color:var(--red)"><b>No conectado.</b> Falta guardar la clave de Mercado Pago (MP_ACCESS_TOKEN) en Cloudflare.</p>'}</div>
     <div class="card" style="margin-bottom:14px"><h2>Datos de transferencia</h2><p class="small mute">Se mandan solos cuando la clienta elige «Transferencia».</p><textarea id="tr" rows="6" placeholder="Nombre, RUT, banco, tipo y número de cuenta, correo">${esc(s.transfer_text)}</textarea><p></p><button id="svtr">Guardar</button></div>
     <div class="card" style="margin-bottom:14px"><h2>Meta de respuesta</h2><p class="small mute">Si una clienta espera más que esto, al trabajador le aparece un aviso amarillo; al triple, rojo y te llega una alerta a ti.</p><div class="row"><input id="gm" type="number" min="1" max="240" style="width:110px" value="${esc(s.goal_min)}"><span>minutos</span><button id="svgm">Guardar</button></div></div>
     <div class="card"><h2>Usuarios</h2><table><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Estado</th><th></th></tr>${u.users.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.username)}</td><td>${x.role === 'admin' ? 'Administradora' : 'Equipo (menú limitado)'}</td><td>${x.active ? 'Activo' : 'Desactivado'}</td><td><button class="ghost" data-pw="${x.id}">Cambiar clave</button>${x.id !== state.me.id ? `<button class="ghost" data-tg="${x.id}">${x.active ? 'Desactivar' : 'Activar'}</button>` : ''}</td></tr>`).join('')}</table>
     <h2 style="margin-top:16px">Agregar persona</h2><div class="row"><input id="nn" placeholder="Nombre (ej: Pato)"><input id="nu" placeholder="Usuario (ej: pato)"><input id="np" type="password" placeholder="Contraseña (mín. 8)"><select id="nr" style="width:auto"><option value="agent">Equipo</option><option value="admin">Administradora</option></select><button id="add">Crear</button></div></div>`;
+  if ($('#bmlink')) { $('#bmlink').href = LIOREN_BM; $('#bmlink').onclick = (e) => { e.preventDefault(); toast('No lo toques aquí: arrástralo a la barra de favoritos'); }; $('#bmlink').ondragend = () => localStorage.setItem('bm_ok', '1'); }
   $('#cpv').onclick = () => a.verify && copy(a.verify);
-  $('#imp48').onclick = async () => { $('#imp48').disabled = true; $('#imp48').textContent = 'Trayendo chats… (puede tardar 1 minuto)'; try { const r = await api('/api/import-history', { hours: 48 }); toast(r.convs + ' conversaciones y ' + r.msgs + ' mensajes traídos' + (r.errors.length ? ' · ' + r.errors.join(' ') : '')); } catch (e) { toast(e.message); } viewSettings(); };
+  $('#imp48').onclick = async () => {
+    const hours = Number($('#impd').value) || 48;
+    const label = $('#impd').selectedOptions[0].textContent;
+    $('#imp48').disabled = true;
+    // Cada vuelta trae un pedazo (Cloudflare limita las consultas por vuelta); se repite sola hasta terminar
+    const tot = { convs: 0, msgs: 0, upToDate: 0, halved: 0, errors: [], seen: [], accounts: 0, incomplete: false };
+    try {
+      for (let vuelta = 1; vuelta <= 60; vuelta++) {
+        $('#imp48').textContent = 'Trayendo chats… vuelta ' + vuelta + ' (' + tot.convs + ' chats, ' + tot.msgs + ' mensajes)';
+        const r = await api('/api/import-history', { hours });
+        tot.convs += r.convs; tot.msgs += r.msgs; tot.upToDate = r.upToDate; tot.halved += r.halved || 0; tot.accounts = r.accounts;
+        tot.errors.push(...r.errors); tot.seen = r.seen || []; tot.incomplete = r.incomplete;
+        if (!r.incomplete) break;
+      }
+      // Después, completa los usuarios de Instagram que falten, para reconocer a las clientas de las dos cuentas
+      let fu = { both: 0 };
+      for (let v = 1; v <= 40; v++) {
+        $('#imp48').textContent = 'Reconociendo clientas de las dos cuentas… (' + v + ')';
+        try { fu = await api('/api/fill-usernames', {}); } catch (e) { break; }
+        if (!fu.left || !fu.checked) break;
+      }
+      tot.both = fu.both || 0;
+      const r = tot;
+      const extra = (r.upToDate ? `<p>${r.upToDate} conversaciones ya estaban al día.</p>` : '') + (r.incomplete ? '<p><b>Quedan más chats por traer:</b> presiona el botón otra vez y sigue donde quedó.</p>' : '<p style="color:var(--green)"><b>Listo: se trajo todo lo de ese período.</b></p>') + (r.halved ? `<p class="small mute">Meta pidió traer menos datos por vez ${r.halved} veces; se pidió de a menos y se siguió.</p>` : '');
+      const det = (r.seen || []).map((x) => `<li><b>${esc(x.account)}</b>: Meta mostró ${x.listed} chats en la última vuelta${x.newest ? ' (el más reciente: ' + esc(dt(x.newest)) + ')' : ''}.<br><span class="mute">${esc(x.via.join(' · '))}</span></li>`).join('');
+      modal(`<h2>Traer chats ${esc(label)}</h2><p><b>${r.convs}</b> conversaciones y <b>${r.msgs}</b> mensajes nuevos traídos de ${r.accounts} cuenta(s).</p><p><b>${r.both}</b> clientas tienen chat con las dos cuentas.</p>${extra}${det ? `<p class="small"><b>Lo que respondió Meta:</b></p><ul class="small">${det}</ul>` : ''}
+        ${r.errors.length ? `<p style="color:var(--red)"><b>Errores:</b></p><ul class="small">${r.errors.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="small" style="color:var(--green)">Sin errores.</p>'}<div class="row"><span class="grow"></span><button id="mx">Listo</button></div>`, (w) => { w.querySelector('#mx').onclick = () => w.remove(); });
+    } catch (e) { toast(e.message); }
+    viewSettings();
+  };
+  $('#diag').onclick = async () => {
+    $('#diag').disabled = true; $('#diag').textContent = 'Preguntando a Meta…';
+    try {
+      const r = await api('/api/diagnostico', {});
+      modal(`<h2>Diagnóstico</h2><p class="small mute">Mándale una foto de esto a quien te ayuda. No muestra claves.</p>${r.out.map((x) => `<p class="small"><b>${esc(x.label)}</b> · ${x.status}<br><code style="word-break:break-all">${esc(x.body)}</code></p>`).join('')}<div class="row"><span class="grow"></span><button id="mx">Listo</button></div>`, (w) => { w.querySelector('#mx').onclick = () => w.remove(); });
+    } catch (e) { toast(e.message); }
+    $('#diag').disabled = false; $('#diag').textContent = 'Diagnóstico';
+  };
+  $('#whk').onclick = async () => {
+    $('#whk').disabled = true; $('#whk').textContent = 'Revisando…';
+    try {
+      const r = await api('/api/webhook-check', {});
+      const lw = r.lastWebhook ? dt(r.lastWebhook.t) + ' (' + (r.lastWebhook.object || '—') + ')' : 'todavía no llega ninguno';
+      modal(`<h2>Avisos de mensajes nuevos</h2>${r.results.map((x) => `<p><span class="chip ${x.ok ? 'pago' : 'problema'}">${esc(x.account)}</span> ${x.ok ? 'suscrita' : 'sin suscripción'}<br><span class="small mute">${esc(x.detail)}</span></p>`).join('')}
+        <p class="small">Último aviso recibido de Meta: <b>${esc(lw)}</b></p>${r.lastUnknown ? `<p class="small mute">Último aviso de una cuenta no conectada: ${esc(dt(r.lastUnknown.t))} · id ${esc(r.lastUnknown.id)}</p>` : ''}
+        <p class="small"><b>Últimos avisos que llegaron de Meta</b> (aunque no se hayan aceptado):</p>${(r.log || []).length ? `<ul class="small">${r.log.slice(0, 8).map((x) => `<li>${esc(dt(x.t))} · ${x.sigOk ? '<span style="color:var(--green)">aceptado</span>' : '<span style="color:var(--red)">rechazado: ' + (x.hasSig ? 'firma no calza' : 'sin firma') + '</span>'} · ${esc(x.object || '—')} · cuenta ${esc((x.entries || []).map((e) => e.id).join(', ') || '—')}${(x.entries || []).some((e) => e.changes && e.changes.length) ? ' · ' + esc((x.entries || []).flatMap((e) => e.changes || []).join(', ')) : ''}${(x.entries || []).flatMap((e) => e.messaging || []).map((m) => ' · ' + (m.echo ? 'respuesta enviada por la cuenta' : 'de ' + esc(m.s || '?')) + ' (' + esc(m.keys || '') + ')').join('')}</li>`).join('')}</ul>` : '<p class="small" style="color:var(--red)">Meta no ha mandado ningún aviso desde que se activó este registro.</p>'}
+        <p class="small mute">Para probar: manda un mensaje directo a la cuenta desde otra cuenta, espera 1 minuto y vuelve a apretar este botón.</p><div class="row"><span class="grow"></span><button id="mx">Listo</button></div>`, (w) => { w.querySelector('#mx').onclick = () => w.remove(); });
+    } catch (e) { toast(e.message); }
+    $('#whk').disabled = false; $('#whk').textContent = 'Revisar avisos de mensajes nuevos';
+  };
   $('#conn').onclick = () => { location.href = '/oauth/start'; };
+  $('#svwl').onclick = async () => {
+    const replies = {}; document.querySelectorAll('.rpl').forEach((t) => { replies[t.dataset.k] = t.value; });
+    await api('/api/settings', { welcome_on: $('#wlon').checked, welcome_gap_h: $('#wlgap').value, replies });
+    toast($('#wlon').checked ? 'Respuestas guardadas y activadas' : 'Respuestas guardadas (apagadas)');
+  };
+  $('#opn').onclick = async () => {
+    const TN = { saludo: 'Saludo / otro', problema: 'Problema', pedido: '¿Cuándo llega mi pedido?', talla: 'Talla o stock', comprar: 'Cómo comprar', pagar: 'Cómo pagar' };
+    try {
+      const r = await api('/api/openers?days=30');
+      const days = {}; for (const x of r.list) { const d = new Date(x.ts).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' }); (days[d] = days[d] || []).push(x); }
+      const plain = Object.entries(days).map(([d, xs]) => d + '\n' + xs.map((x) => '- [' + (TN[x.type] || x.type) + '] ' + x.text.replace(/\s+/g, ' ')).join('\n')).join('\n\n');
+      modal(`<h2>Cómo empiezan las conversaciones (últimos 30 días)</h2>
+        <p>${r.total} inicios de conversación. ${Object.entries(r.counts).map(([k, n]) => `<span class="chip">${esc(TN[k] || k)}: ${n}</span>`).join(' ')}</p>
+        <p class="small mute">Es el primer mensaje de la clienta después de ${esc(String($('#wlgap').value))} horas sin hablar. Sirve para ver cómo parte cada clienta y escribir respuestas que suenen naturales.</p>
+        <div style="max-height:50vh;overflow:auto">${Object.entries(days).map(([d, xs]) => `<p style="margin:12px 0 4px"><b>${esc(d)}</b></p><ul class="small">${xs.map((x) => `<li><span class="chip">${esc(TN[x.type] || x.type)}</span> ${esc(x.text)} <span class="mute">· @${esc(x.username)}${x.account ? ' → @' + esc(x.account) : ''}</span></li>`).join('')}</ul>`).join('') || '<p class="mute">Todavía no hay conversaciones. Trae los chats del último mes primero.</p>'}</div>
+        <div class="row"><button class="sec" id="cpo">Copiar los mensajes (sin nombres)</button><span class="grow"></span><button id="mx">Listo</button></div>`, (w) => { w.querySelector('#mx').onclick = () => w.remove(); w.querySelector('#cpo').onclick = () => copy(plain); });
+    } catch (e) { toast(e.message); }
+  };
   $('#svgm').onclick = async () => { await api('/api/settings', { goal_min: $('#gm').value }); toast('Meta guardada'); };
+  if ($('#cpgs')) $('#cpgs').onclick = () => { const code = document.getElementById('gs-tpl').content.textContent.replace('PEGAR_AQUI_EL_LINK_DE_AJUSTES', s.export_url); copy(code); };
+  if ($('#mpchk')) $('#mpchk').onclick = async () => {
+    try {
+      const r = await api('/api/mp-check', {});
+      modal(`<h2>Mercado Pago</h2><p style="color:var(--green)"><b>✅ Conectado</b> a la cuenta ${esc(r.cuenta.apodo || r.cuenta.id)} (${esc(r.cuenta.pais || '')})</p><p class="small"><b>Últimos movimientos recibidos (14 días):</b></p>${r.pagos.length ? `<ul class="small">${r.pagos.map((p) => p.error ? `<li>${esc(p.error)}</li>` : `<li>${esc(dt(Date.parse(p.fecha)))} · ${money(p.monto)} · ${esc(p.estado)} · ${esc(p.tipo)}/${esc(p.metodo)} · ${esc(p.operacion)}${p.nuestro ? ' · link de APIMar' : ''}</li>`).join('')}</ul>` : '<p class="small mute">No aparecen movimientos en los últimos 14 días.</p>'}<p class="small mute">Mándale una foto de esto a quien te ayuda.</p><div class="row"><span class="grow"></span><button id="mx">Listo</button></div>`, (w) => { w.querySelector('#mx').onclick = () => w.remove(); });
+    } catch (e) { toast(e.message); }
+  };
   $('#svtr').onclick = async () => { await api('/api/settings', { transfer_text: $('#tr').value }); toast('Datos de transferencia guardados'); };
   $('#add').onclick = async () => { try { await api('/api/users', { name: $('#nn').value, username: $('#nu').value, password: $('#np').value, role: $('#nr').value }); toast('Usuario creado'); viewSettings(); } catch (e) { toast(e.message); } };
   document.querySelectorAll('[data-tg]').forEach((b) => b.onclick = async () => { await api('/api/users/' + b.dataset.tg + '/toggle', {}); viewSettings(); });
@@ -641,5 +1275,63 @@ async function viewSettings() {
 
 start();
 </script>
+<template id="gs-tpl">// APIMar → pestaña «VENTAS FUERA DE LIVE»
+// Trae las ventas registradas en APIMar cada 1 minuto.
+// Solo escribe NOMBRE, PRODUCTO, monto, PAGO y REVISIÓN (y el ID escondido en la columna K).
+// INGRESO, EMBALAJE, WORD, ORDEN DE FLETE y COMPROBANTE quedan libres para llenarlas a mano.
+const APIMAR_URL = 'PEGAR_AQUI_EL_LINK_DE_AJUSTES';
+const HOJA = 'VENTAS FUERA DE LIVE';
+const COLORES = { verde: '#d8ead3', celeste: '#cfe2f3', amarillo: '#fff2cc', blanco: '#ffffff', gris: '#d9d9d9' };
+
+function instalar() {
+  ScriptApp.getProjectTriggers().forEach((t) =&gt; ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('sincronizar').timeBased().everyMinutes(1).create();
+  sincronizar();
+}
+
+function pintar(sh, fila, color) {
+  sh.getRange(fila, 3).setNumberFormat('"$"#,##0');
+  sh.getRange(fila, 1, 1, 10).setBackground(COLORES[color] || '#ffffff')
+    .setBorder(true, true, true, true, true, true).setFontFamily('Arial').setFontSize(10)
+    .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true);
+  sh.getRange(fila, 10).setHorizontalAlignment('left');
+}
+
+function sincronizar() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(HOJA);
+  if (!sh) throw new Error('No existe la pestaña ' + HOJA);
+  const res = UrlFetchApp.fetch(APIMAR_URL, { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('APIMar respondió ' + res.getResponseCode());
+  const data = JSON.parse(res.getContentText());
+  const rows = data.rows || [];
+  const anulados = data.anulados || [];
+  const last = sh.getLastRow();
+  const actual = last &gt; 1 ? sh.getRange(2, 1, last - 1, 11).getValues() : [];
+  const ids = actual.map((r) =&gt; String(r[10]));
+  let next = Math.max(last, 1) + 1;
+  rows.forEach((r) =&gt; {
+    const i = ids.indexOf(r.id);
+    const nuevo = [r.nombre, r.producto, r.monto, r.pago, r.detalle];
+    if (i &gt;= 0) {
+      const a = actual[i];
+      // Solo se escribe si algo cambió (así es rápido)
+      if (String(a[0]) === nuevo[0] &amp;&amp; String(a[1]) === nuevo[1] &amp;&amp; Number(a[2]) === Number(nuevo[2]) &amp;&amp; String(a[3]) === nuevo[3] &amp;&amp; String(a[9]) === nuevo[4]) return;
+    }
+    let fila;
+    if (i &lt; 0) { fila = next++; ids.push(r.id); sh.getRange(fila, 11).setValue(r.id); }
+    else fila = i + 2;
+    sh.getRange(fila, 1, 1, 4).setValues([[r.nombre, r.producto, r.monto, r.pago]]);
+    sh.getRange(fila, 10).setValue(r.detalle);
+    pintar(sh, fila, r.color);
+  });
+  // Pedidos anulados en APIMar (repetidos o por error): quedan en gris
+  anulados.forEach((id) =&gt; {
+    const i = ids.indexOf(id);
+    if (i &lt; 0 || i &gt;= actual.length || String(actual[i][3]) === 'ANULADO') return;
+    sh.getRange(i + 2, 4).setValue('ANULADO');
+    pintar(sh, i + 2, 'gris');
+  });
+}
+</template>
 </body>
 </html>
