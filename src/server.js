@@ -124,6 +124,7 @@ const MIGRATIONS = [
   'CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, mime TEXT, data TEXT, order_id TEXT, created_at INTEGER)',
   'ALTER TABLE orders ADD COLUMN claude_queue INTEGER',
   'ALTER TABLE orders ADD COLUMN tracking TEXT',
+  'ALTER TABLE orders ADD COLUMN sent_at INTEGER',
   'ALTER TABLE contacts ADD COLUMN slow_alerted INTEGER',
   "ALTER TABLE contacts ADD COLUMN platform TEXT DEFAULT 'instagram'",
   'ALTER TABLE contacts ADD COLUMN phone TEXT',
@@ -969,6 +970,7 @@ const ASST_GUIDE = `APIMar es el sistema interno de Fashion Store by Mar para at
 MENÚ:
 - Mi día: tareas y avisos del día.
 - Notificaciones: cuando llega un mensaje de Instagram aparece arriba a la derecha «Nuevo mensaje de…» con su categoría (problema, avisa que recibió su pedido, pago, datos de envío, pregunta por su envío, quiere comprar, retiro, pregunta) y suena un aviso; al tocarla se abre el chat. Para que avise con la pestaña escondida hay que permitir las notificaciones en «Mi día».
+- Línea de tiempo del envío: cuando un pedido ya tiene preingreso, a la derecha del chat (tarjeta Compra) y en Pedidos salen los pasos con ✓: Boleta, Preingreso, Comprobante enviado y Enviado. Los tres primeros se marcan solos; «Enviado» se marca tocando «Marcar» cuando el paquete ya se entregó a la empresa de envío.
 - Leer audios: en el chat, debajo de cada audio está el botón «📝 Leer audio», que lo pasa a texto y lo deja guardado. Puede equivocarse en nombres o números: si es algo importante, conviene escucharlo.
 - Avisos con la app cerrada: en Mi día, botón «🔔 Activar avisos» (una vez en cada equipo; en iPhone hay que abrir APIMar desde el ícono de la pantalla de inicio, no desde Safari). Ahí mismo se pueden probar o apagar. Al tocar el aviso se abre el chat.
 - Bandeja: chats de Instagram de @fashionstorevr (los de @fashionistbymar llegarán cuando Meta apruebe el permiso). Se abre un chat, se escribe abajo y se toca Enviar. Botones del chat: Registrar compra, Mandar datos de transferencia, Mandar link de Mercado Pago, Registrar pago. A la derecha del chat están la ficha de la clienta, sus Pagos y sus Pedidos. Instagram solo deja responder hasta 24 horas después del último mensaje de la clienta (hasta 7 días cuando Meta apruebe el permiso «agente humano»). WhatsApp no se responde desde el sistema.
@@ -2007,9 +2009,18 @@ async function api(req, env, ctx, url) {
     await env.DB.prepare('UPDATE orders SET claude_queue = ?, courier = COALESCE(?, courier) WHERE id = ?').bind(body.undo ? null : now(), c, mQ[1]).run();
     return json({ ok: true });
   }
+  // «Enviado»: el paquete ya se entregó a la empresa de envío (último paso de la línea de tiempo)
+  const mSent = path.match(/^\/api\/orders\/([^/]+)\/sent$/);
+  if (mSent && method === 'POST') {
+    const o = await env.DB.prepare('SELECT id, shipped_at FROM orders WHERE id = ?').bind(mSent[1]).first();
+    if (!o) return bad('No existe', 404);
+    if (!body.undo && !o.shipped_at) return bad('Primero marca el preingreso');
+    await env.DB.prepare('UPDATE orders SET sent_at = ? WHERE id = ?').bind(body.undo ? null : now(), o.id).run();
+    return json({ ok: true });
+  }
   const mShip = path.match(/^\/api\/orders\/([^/]+)\/shipped$/);
   if (mShip && method === 'POST') {
-    await env.DB.prepare('UPDATE orders SET shipped_at = ?, shipped_by = ?, tracking = ?, claude_queue = CASE WHEN ? THEN claude_queue ELSE NULL END WHERE id = ?').bind(body.undo ? null : now(), body.undo ? null : me.id, body.undo ? null : (String(body.tracking || '').trim().slice(0, 60) || null), body.undo ? 1 : 0, mShip[1]).run();
+    await env.DB.prepare('UPDATE orders SET shipped_at = ?, shipped_by = ?, tracking = ?, sent_at = NULL, claude_queue = CASE WHEN ? THEN claude_queue ELSE NULL END WHERE id = ?').bind(body.undo ? null : now(), body.undo ? null : me.id, body.undo ? null : (String(body.tracking || '').trim().slice(0, 60) || null), body.undo ? 1 : 0, mShip[1]).run();
     return json({ ok: true });
   }
 

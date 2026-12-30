@@ -100,6 +100,9 @@ table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px so
 .noti .tx{font-size:16px;color:var(--ink);overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 .noti .ab{margin-top:10px;width:100%;font-size:16px;padding:10px}
 .notibox .cl{display:block;width:100%;margin-top:14px;background:transparent;border:2px solid #fff;color:#fff;font-size:16px;padding:10px}
+.pasos{margin:10px 0 4px}.paso{display:flex;gap:8px;align-items:center;font-size:13px;min-height:30px;position:relative;color:var(--mute)}.paso.ok{color:var(--ink)}
+.paso i{width:20px;height:20px;border-radius:50%;border:2px solid var(--line);background:#fff;font-style:normal;font-weight:800;font-size:13px;display:grid;place-items:center;flex:none;z-index:1}.paso.ok i{background:var(--green);border-color:var(--green);color:#fff}
+.paso+.paso:before{content:"";position:absolute;left:9px;top:-10px;height:16px;width:2px;background:var(--line)}.paso.ok+.paso.ok:before{background:var(--green)}.paso button{padding:3px 12px;font-size:12px}
 .leer{margin-top:6px;padding:5px 12px;font-size:13px}.leido{margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.75);color:var(--ink);white-space:pre-wrap;max-width:320px}
 .pushc{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px;border-color:var(--red)}.pushl{margin:0 4px 14px}
 .payln{display:flex;gap:8px;align-items:center;font-size:13px;padding:5px 0;border-bottom:1px solid var(--line)}.payln>span:first-child:not(.grow){color:var(--green);white-space:nowrap}
@@ -380,7 +383,7 @@ async function openChat(id, force) {
   renderChat(id, d, force && !cached);
 }
 function renderChat(id, d, force) {
-  const sig = d.messages.length + ':' + (d.messages.length ? d.messages[d.messages.length - 1].ts : 0) + ':' + JSON.stringify((d.orders || []).map((o) => o.status + o.total)) + ':' + (d.contact.tag || '') + ':' + JSON.stringify((d.payments || []).map((x) => x.status + x.amount));
+  const sig = d.messages.length + ':' + (d.messages.length ? d.messages[d.messages.length - 1].ts : 0) + ':' + JSON.stringify((d.orders || []).map((o) => [o.status, o.total, o.boleta, o.boleta_folio, o.shipped_at, o.receipt_sent_at, o.sent_at])) + ':' + JSON.stringify(d.ficha || '') + ':' + d.messages.filter((m) => m.transcript).length + ':' + (d.contact.tag || '') + ':' + JSON.stringify((d.payments || []).map((x) => x.status + x.amount));
   if (!force && sig === lastChatSig) return; lastChatSig = sig;
   const c = d.contact; const chat = $('#chat'); if (!chat) return;
   const draft = $('#txt') ? $('#txt').value : '';
@@ -538,13 +541,26 @@ function payLine(p) {
   if (p.status === 'por_revisar') return `<div class="payrev"><b>🧾 Mandó un comprobante</b> <span class="small mute">${f}</span>${p.proof ? `<a href="${esc(p.proof)}" target="_blank" rel="noopener"><img src="${esc(p.proof)}" alt="comprobante"></a>` : ''}<div class="small">¿Llegó la plata?</div><div class="row" style="gap:6px;margin-top:6px"><button class="green" data-pok="${esc(p.id)}">Sí llegó</button><button class="sec" data-pno="${esc(p.id)}">No llegó</button></div></div>`;
   return `<div class="payln" title="${esc(tip)}"><span>${ok ? '✓' : '✕'} ${f}</span><span class="grow mute">${KN[p.kind] || 'Pago'}${ok ? '' : ' · no llegó'}${foto}</span><b>${p.amount ? money(p.amount) : ''}</b></div>`;
 }
+// Línea de tiempo del envío: aparece cuando el pedido ya tiene preingreso
+function pasosHtml(o) {
+  if (!o.shipped_at || o.status !== 'pagado') return '';
+  const f = (t) => new Date(t).toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' });
+  const paso = (ok, t, det) => `<div class="paso ${ok ? 'ok' : ''}"><i>${ok ? '✓' : ''}</i><span class="grow">${t}</span><span class="small mute">${det}</span></div>`;
+  return `<div class="pasos">${o.boleta === 'no' ? paso(true, 'Sin boleta', '') : paso(!!o.boleta_folio, 'Boleta', o.boleta_folio ? 'N° ' + esc(o.boleta_folio) : 'falta')}
+    ${paso(true, 'Preingreso', f(o.shipped_at))}${paso(!!o.receipt_sent_at, 'Comprobante enviado', o.receipt_sent_at ? f(o.receipt_sent_at) : 'falta')}
+    ${paso(!!o.sent_at, 'Enviado', o.sent_at ? `${f(o.sent_at)} · <a href="#" data-sent="${esc(o.id)}" data-undo="1">deshacer</a>` : `<button class="green" data-sent="${esc(o.id)}">Marcar</button>`)}</div>`;
+}
+function pasosClick(listo) {
+  document.querySelectorAll('[data-sent]').forEach((b) => b.onclick = async (e) => { e.preventDefault(); b.disabled = true;
+    try { await api('/api/orders/' + encodeURIComponent(b.dataset.sent) + '/sent', { undo: !!b.dataset.undo }); toast(b.dataset.undo ? 'Se quitó la marca de enviado' : '✓ Pedido enviado'); listo(); } catch (x) { toast(x.message); b.disabled = false; } });
+}
 // Tarjeta «Compra»: el pedido y sus pagos juntos, con un solo estado grande
 function payCard(d) {
   if (isWa(d.contact)) return '';
   const admin = state.me && state.me.role === 'admin';
   const ps = (d.payments || []).slice().sort((a, b) => a.ts - b.ts);
   const vig = d.orders.filter((o) => !['anulado', 'rechazado'].includes(o.status)); const fuera = d.orders.filter((o) => ['anulado', 'rechazado'].includes(o.status));
-  const abiertos = vig.filter((o) => o.status !== 'pagado'); const ver = abiertos.length ? abiertos : vig.slice(0, 1); const antes = vig.filter((o) => !ver.includes(o));
+  const abiertos = vig.filter((o) => o.status !== 'pagado'); const ver = abiertos.length ? abiertos.concat(vig.filter((o) => o.status === 'pagado' && o.shipped_at && !o.sent_at)) : vig.slice(0, 1); const antes = vig.filter((o) => !ver.includes(o));
   const deOrden = (o) => ps.filter((p) => p.order_id === o.id); const suyos = new Set(vig.flatMap((o) => deOrden(o).map((p) => p.id)));
   const sueltos = ps.filter((p) => !suyos.has(p.id));
   const orden = (o) => {
@@ -552,7 +568,7 @@ function payCard(d) {
     const est = o.status === 'pagado' || (o.total && paid >= o.total) ? '<div class="paysum full">✅ <b>Pagado completo</b></div>'
       : paid ? `<div class="paysum part">🔵 Abonó <b>${money(paid)}</b> · falta <b>${money(o.total - paid)}</b></div>`
       : `<div class="paysum part">${o.status === 'ofrecido' ? '⏳ Ofrecido, esperando respuesta' : o.status === 'por_revisar' ? '🧾 Pago por revisar' : '⏳ Todavía no paga'}</div>`;
-    return `<div class="compra"><div class="row"><b class="grow">${esc(o.items)}</b><b>${money(o.total)}</b></div>${(d.twins || []).length && o.account_username ? `<div class="small mute">${esc(acct(o.account_username))}</div>` : ''}${est}${l.map(payLine).join('')}${admin ? `<div class="right"><a href="#" class="small mute" data-anular="${esc(o.id)}">Anular pedido</a></div>` : ''}</div>`;
+    return `<div class="compra"><div class="row"><b class="grow">${esc(o.items)}</b><b>${money(o.total)}</b></div>${(d.twins || []).length && o.account_username ? `<div class="small mute">${esc(acct(o.account_username))}</div>` : ''}${est}${l.map(payLine).join('')}${pasosHtml(o)}${admin ? `<div class="right"><a href="#" class="small mute" data-anular="${esc(o.id)}">Anular pedido</a></div>` : ''}</div>`;
   };
   const linea = (o) => `<div class="payln"><span class="grow">${esc(o.items)}</span><span class="mute small">${o.status === 'pagado' ? 'Pagado' : o.status === 'anulado' ? 'Anulado' : 'No quiso'}</span><b>${money(o.total)}</b></div>`;
   // Si todo está pagado no hay nada que anotar: el botón vuelve a aparecer al registrar otra compra
@@ -612,6 +628,7 @@ function renderSide(d) {
       <div class="row" style="gap:6px;margin-top:8px">${f ? '<button class="sec" id="fcopy">Copiar</button>' : ''}<button class="sec" id="fedit">${f ? 'Editar' : 'Crear ficha'}</button></div></div>`;
   if ($('#fcopy')) $('#fcopy').onclick = () => copy(fichaTexto(f));
   $('#fedit').onclick = () => clientModal(f || Object.assign({ usuario: d.contact.username || '', nombre: d.contact.name || '', red: isWa(d.contact) ? 'WhatsApp' : 'Instagram', telefono: isWa(d.contact) ? waNum(d.contact) : '' }, datosDesdeMensajes(d.messages)), () => openChat(d.contact.id, true));
+  pasosClick(() => openChat(d.contact.id, true));
   if ($('#b-paynew')) $('#b-paynew').onclick = () => payNewModal(d);
   document.querySelectorAll('[data-anular]').forEach((b) => b.onclick = (ev) => { ev.preventDefault();
     const o = d.orders.find((x) => x.id === b.dataset.anular);
@@ -941,6 +958,7 @@ async function viewOrders() {
   document.querySelectorAll('[data-urec]').forEach((b) => b.onclick = () => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
     inp.onchange = async () => { const f = inp.files[0]; if (!f) return; try { const img = await fotoLiviana(f); await api('/api/orders/' + b.dataset.urec + '/receipt', { image: img }); toast('Foto guardada'); viewOrders(); } catch (e) { toast(e.message); } }; inp.click(); });
   document.querySelectorAll('[data-srec]').forEach((b) => b.onclick = async () => { b.disabled = true; try { await api('/api/orders/' + b.dataset.srec + '/send-receipt', {}); toast('📸 Comprobante enviado a la clienta'); viewOrders(); } catch (e) { toast(e.message); b.disabled = false; } });
+  pasosClick(viewOrders);
   document.querySelectorAll('[data-sh]').forEach((b) => b.onclick = async () => { await api('/api/orders/' + b.dataset.sh + '/shipped', { undo: !!b.dataset.undo }); viewOrders(); });
   document.querySelectorAll('[data-a]').forEach((b) => b.onclick = async () => {
     let note = '';
@@ -979,15 +997,14 @@ function preHtml(o) {
   else if (o.boleta === 'si') h += '<div class="small mute" style="margin-top:6px">Después de hacer la boleta y anotar su N°, aparece «Realizar preingreso».</div>';
   if (o.courier) h += `<div class="small mute">Envío por ${esc(o.courier)}</div>`;
   if (o.claude_queue && !o.shipped_at) h += `<div class="small" style="color:#6b4bd6;font-weight:700;margin-top:6px">🤖 En la cola de Claude · ${esc(o.courier || '')} <a href="#" data-unq="${o.id}">quitar</a></div>`;
-  if (o.shipped_at) h += `<div class="small" style="color:var(--green);font-weight:700">Preingresado ${dt(o.shipped_at)}${o.tracking ? ' · N° ' + esc(o.tracking) : ''}</div>`;
+  if (o.shipped_at) h += pasosHtml(o) + (o.tracking ? `<div class="small mute">N° de seguimiento: ${esc(o.tracking)}</div>` : '');
   if (o.shipped_at) {
     const wa = o.c_platform === 'whatsapp' || String(o.c_id || '').startsWith('wa:');
     const img = o.receipt_id ? '/media/' + o.receipt_id + '.jpg' : '';
     h += `<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center">${img ? `<a href="${img}" target="_blank"><img src="${img}" style="width:44px;height:44px;object-fit:cover;border-radius:8px;border:1px solid var(--line)"></a>` : ''}
       ${img ? (wa ? `<a class="btn-wsp" href="${img}" download="comprobante.jpg">Descargar comprobante</a><a class="btn-wsp" href="https://wa.me/${esc(String(o.c_phone || o.c_id || '').replace(/\D/g, ''))}" target="_blank" rel="noopener">Responder por WhatsApp</a>`
         : `<button class="${o.receipt_sent_at ? 'sec' : 'green'}" data-srec="${o.id}">📸 ${o.receipt_sent_at ? 'Reenviar' : 'Enviar'} foto del comprobante</button>`) : ''}
-      <button class="ghost" data-urec="${o.id}">${img ? 'Cambiar foto' : '📷 Subir foto del comprobante'}</button></div>
-      ${o.receipt_sent_at ? `<div class="small" style="color:var(--green)">Comprobante enviado ${dt(o.receipt_sent_at)}</div>` : ''}`;
+      <button class="ghost" data-urec="${o.id}">${img ? 'Cambiar foto' : '📷 Subir foto del comprobante'}</button></div>`;
   }
   return h;
 }

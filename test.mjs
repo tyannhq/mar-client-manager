@@ -672,3 +672,13 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   dice = 'ya transferí'; turbo = false; ok((await call('/api/messages/vz2/texto', {})).d.text === dice, 'si el primer servicio falla, usa el segundo');
   env.AI = oldAI; globalThis.fetch = old;
 }
+// ---- línea de tiempo del envío: «Enviado» ----
+{
+  const T = Date.now(), est = () => db.prepare("SELECT shipped_at, sent_at FROM orders WHERE id = 'env1'").get();
+  db.prepare("INSERT INTO orders (id, contact_id, account_id, items, total, status, created_at, updated_at) VALUES ('env1', 'pd1', '17841', 'CARTERA', 30000, 'pagado', ?, ?)").run(T, T);
+  ok((await call('/api/orders/env1/sent', {})).s === 400, 'no se marca enviado sin preingreso');
+  await call('/api/orders/env1/shipped', {}); await call('/api/orders/env1/sent', {});
+  const o = (await call('/api/contacts/pd1?visto=0')).d.orders.find((x) => x.id === 'env1');
+  await call('/api/orders/env1/sent', { undo: true }); const sin = est(); await call('/api/orders/env1/sent', {}); await call('/api/orders/env1/shipped', { undo: true });
+  ok(o.shipped_at && o.sent_at && sin.shipped_at && !sin.sent_at && !est().sent_at, 'marca y deshace enviado; al deshacer el preingreso también se quita');
+}
