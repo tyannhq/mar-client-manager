@@ -668,8 +668,13 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   const r = await call('/api/messages/vz1/texto', {}), r2 = await call('/api/messages/vz1/texto', {});
   ok(r.d.text === dice && r2.d.text === dice && ia.length === 1 && ia[0][1].language === 'es' && Buffer.from(ia[0][1].audio, 'base64').length === 20000, 'el audio pasa a texto (aunque el enlace haya vencido) y se guarda: ' + r.d.text);
   ok((await call('/api/contacts/alc1?visto=0')).d.messages.find((x) => x.id === 'vz1').transcript === dice, 'el texto queda en el chat');
-  dice = ''; ok((await call('/api/messages/vz2/texto', {})).s === 422, 'si no se entiende, lo dice en vez de inventar');
+  dice = ''; ok((await call('/api/messages/vz2/texto', {})).d.error.includes('No se entiende'), 'si no se entiende, lo dice en vez de inventar');
   dice = 'ya transferí'; turbo = false; ok((await call('/api/messages/vz2/texto', {})).d.text === dice, 'si el primer servicio falla, usa el segundo');
+  db.prepare("INSERT INTO messages (id, contact_id, account_id, direction, text, ts, mid, attachment) VALUES ('vz3', 'alc1', '17841', 'in', '[audio]', ?, 'MID-VOZ3', ?)").run(Date.now() + 5, JSON.stringify({ type: 'audio', url: 'https://cdn.x/pagina.mp4' }));
+  const f2 = globalThis.fetch; globalThis.fetch = async (u, o) => String(u).includes('pagina') ? new Response('<html>', { headers: { 'content-type': 'text/html' } }) : f2(u, o);
+  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('export_key', 'kk')").run();
+  const x = await call('/export/audios?key=kk', {});
+  ok((await call('/export/audios?key=no', {})).s === 403 && x.d.pruebas[0].letras === dice.length && !JSON.stringify(x.d).includes(dice), 'si Meta entrega una página en vez del audio pide otro enlace; el diagnóstico no muestra lo que dice');
   env.AI = oldAI; globalThis.fetch = old;
 }
 // ---- línea de tiempo del envío: «Enviado» ----

@@ -445,24 +445,44 @@ async function traerArchivo(env, m, refresh) {
   await env.DB.prepare('UPDATE messages SET attachment = ? WHERE id = ?').bind(JSON.stringify(att), m.id).run();
   return ({ ok: true, att });
 }
-async function bajarAudio(env, m) {
+// d = lista donde se va anotando qué pasó en cada paso (sin contenido del mensaje)
+async function bajarAudio(env, m, d) {
   for (const refresh of [false, true]) { // si el enlace guardado venció, se pide uno nuevo
-    const r = await traerArchivo(env, m, refresh); if (!r.ok) continue;
-    const a = (r.att.all || [r.att]).find((x) => x.type === 'audio' || x.type === 'video'); if (!a || !/^https:/.test(a.url)) continue;
+    const p = refresh ? 'enlace nuevo' : 'enlace guardado';
+    let r; try { r = await traerArchivo(env, m, refresh); } catch (e) { r = { ok: false, why: shortErr(e) }; }
+    if (!r.ok) { d.push(p + ': ' + (r.why || 'nada')); continue; }
+    const l = r.att.all || [r.att]; const a = l.find((x) => x.type === 'audio') || l.find((x) => x.type === 'video' || x.type === 'file');
+    if (!a || !/^https:/.test(a.url)) { d.push(p + ': sin audio (' + l.map((x) => x.type).join(',') + ')'); continue; }
     try {
-      const f = await fetch(a.url, { signal: AbortSignal.timeout(20000) });
-      if (!f.ok || Number(f.headers.get('content-length') || 0) > 15e6) continue;
-      const b = new Uint8Array(await f.arrayBuffer()); if (b.length && b.length <= 15e6) return b;
-    } catch (e) { /* se prueba con enlace nuevo */ }
+      const f = await fetch(a.url, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; APIMar/1.0)', accept: '*/*' }, signal: AbortSignal.timeout(20000) });
+      const ct = f.headers.get('content-type') || ''; const b = f.ok ? new Uint8Array(await f.arrayBuffer()) : new Uint8Array(0);
+      d.push(p + ': ' + f.status + ' ' + ct + ' ' + b.length + ' bytes ' + [...b.subarray(0, 12)].map((x) => x.toString(16).padStart(2, '0')).join(''));
+      if (b.length && b.length <= 15e6 && !/text\/|json/.test(ct)) return b; // una página de error no es un audio
+    } catch (e) { d.push(p + ': ' + (e && e.message)); }
   }
   return null;
 }
-async function audioATexto(env, bytes) {
+async function audioATexto(env, bytes, d) {
   let bin = ''; for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  let r;
-  try { r = await env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: btoa(bin), language: 'es', vad_filter: true, condition_on_previous_text: false }); }
-  catch (e) { console.log('whisper turbo', e && e.message); r = await env.AI.run('@cf/openai/whisper', { audio: [...bytes] }); }
-  return String((r && r.text) || '').trim().slice(0, 5000);
+  const audio = btoa(bin); let fallas = 0;
+  const pruebas = [['turbo', '@cf/openai/whisper-large-v3-turbo', () => ({ audio, language: 'es', vad_filter: true, condition_on_previous_text: false })],
+    ['turbo simple', '@cf/openai/whisper-large-v3-turbo', () => ({ audio, language: 'es' })],
+    ['whisper', '@cf/openai/whisper', () => ({ audio: [...bytes] })]];
+  for (const [n, modelo, datos] of pruebas) {
+    try { const r = await env.AI.run(modelo, datos()); const t = String((r && r.text) || '').trim(); d.push(n + ': ' + t.length + ' letras'); if (t) return t.slice(0, 5000); }
+    catch (e) { fallas++; d.push(n + ': ' + String(e && e.message).slice(0, 160)); }
+  }
+  if (fallas === pruebas.length) throw new Error('ningún servicio respondió');
+  return '';
+}
+async function leerAudio(env, m) {
+  const d = []; let text = '', error = '';
+  const bytes = await bajarAudio(env, m, d);
+  if (!bytes) error = 'No se pudo traer el audio desde Instagram. Escúchalo en la app de Instagram.';
+  else { try { text = await audioATexto(env, bytes, d); if (!text) error = 'No se entiende lo que dice. Mejor escúchalo.'; } catch (e) { error = 'No se pudo pasar el audio a texto. Prueba de nuevo en un momento.'; } }
+  if (text) await env.DB.prepare('UPDATE messages SET transcript = ? WHERE id = ?').bind(text, m.id).run();
+  else await setSetting(env, 'last_audio_error', JSON.stringify({ t: now(), id: m.id, error, pasos: d }));
+  return { text, error, pasos: d };
 }
 
 // ---------- avisos en el celular aunque la app esté cerrada (Web Push) ----------
@@ -1607,12 +1627,8 @@ async function api(req, env, ctx, url) {
     const m = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(mTexto[1]).first();
     if (!m) return bad('No existe', 404);
     if (m.transcript) return json({ ok: true, text: m.transcript });
-    const bytes = await bajarAudio(env, m);
-    if (!bytes) return bad('No se pudo traer el audio desde Instagram. Escúchalo en la app de Instagram.', 502);
-    let text = '';
-    try { text = await audioATexto(env, bytes); } catch (e) { console.log('audio a texto', e && e.message); return bad('No se pudo pasar el audio a texto. Prueba de nuevo en un momento.', 502); }
-    if (!text) return bad('No se entiende lo que dice. Mejor escúchalo.', 422);
-    await env.DB.prepare('UPDATE messages SET transcript = ? WHERE id = ?').bind(text, m.id).run();
+    const { text, error } = await leerAudio(env, m);
+    if (!text) return bad(error, 502);
     return json({ ok: true, text });
   }
   const mSend = path.match(/^\/api\/contacts\/([^/]+)\/send$/);
@@ -2369,6 +2385,19 @@ export default {
         if (!k || url.searchParams.get('key') !== k) return new Response('no autorizado', { status: 403 });
         const an = ((await env.DB.prepare("SELECT id FROM orders WHERE created_at > ? AND status IN ('rechazado', 'anulado')").bind(now() - 60 * 86400e3).all()).results || []).map((x) => 'o:' + x.id);
         return json({ rows: await ventasRows(env), anulados: an, at: now() });
+      }
+      if (url.pathname === '/export/audios') {
+        // Diagnóstico de «Leer audio»: último error y, con POST, prueba los 3 audios recibidos más nuevos sin texto. No devuelve lo que dicen.
+        const k = await getSetting(env, 'export_key', '');
+        if (!k || url.searchParams.get('key') !== k) return new Response('no autorizado', { status: 403 });
+        const ultimo = await getSetting(env, 'last_audio_error', '');
+        const con = await env.DB.prepare('SELECT COUNT(*) AS n FROM messages WHERE transcript IS NOT NULL').first();
+        const pruebas = [];
+        if (req.method === 'POST') {
+          const ms = (await env.DB.prepare("SELECT * FROM messages WHERE direction = 'in' AND transcript IS NULL AND (attachment LIKE '%\"type\":\"audio\"%' OR text = '[audio]') ORDER BY ts DESC LIMIT 3").all()).results || [];
+          for (const m of ms) { const r = await leerAudio(env, m); pruebas.push({ hace_horas: Math.round((now() - m.ts) / 36e5), letras: r.text.length, error: r.error, pasos: r.pasos }); }
+        }
+        return json({ ultimo_error: ultimo ? JSON.parse(ultimo) : null, con_texto: con.n, pruebas });
       }
       if (url.pathname === '/export/mejoras') {
         // Lista de mejoras para el programador (misma clave que la planilla). Con POST se marca una como hecha y se avisa en el chat del asistente.
