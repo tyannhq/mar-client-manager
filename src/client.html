@@ -103,6 +103,7 @@ table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px so
 .pasos{margin:10px 0 4px}.paso{display:flex;gap:8px;align-items:center;font-size:13px;min-height:30px;position:relative;color:var(--mute)}.paso.ok{color:var(--ink)}
 .paso i{width:20px;height:20px;border-radius:50%;border:2px solid var(--line);background:#fff;font-style:normal;font-weight:800;font-size:13px;display:grid;place-items:center;flex:none;z-index:1}.paso.ok i{background:var(--green);border-color:var(--green);color:#fff}
 .paso+.paso:before{content:"";position:absolute;left:9px;top:-10px;height:16px;width:2px;background:var(--line)}.paso.ok+.paso.ok:before{background:var(--green)}.paso button{padding:3px 12px;font-size:12px}
+.animo{font-weight:800;margin:6px 0;padding:6px 10px;border-radius:8px}.animo.molesta{background:var(--red2);color:var(--red)}.animo.contenta{background:var(--green2);color:var(--green)}
 .leer{margin-top:6px;padding:5px 12px;font-size:13px}.leido{margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.75);color:var(--ink);white-space:pre-wrap;max-width:320px}
 .pushc{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px;border-color:var(--red)}.pushl{margin:0 4px 14px}
 .payln{display:flex;gap:8px;align-items:center;font-size:13px;padding:5px 0;border-bottom:1px solid var(--line)}.payln>span:first-child:not(.grow){color:var(--green);white-space:nowrap}
@@ -173,7 +174,7 @@ function notiMsg(n) {
   const list = box.querySelector('#notil');
   [...list.children].forEach((x) => { if (x.dataset.cid === n.id) x.remove(); }); // un solo aviso por clienta: el más nuevo
   const d = document.createElement('div'); d.className = 'noti'; d.dataset.cid = n.id;
-  d.innerHTML = `<b>${esc(quien)}</b><span class="cat" style="background:${c[1]}">${c[0]}</span><div class="tx">${esc(n.text || '')}</div><div class="small mute">${esc(acct(n.account))}</div><button class="ab">Abrir chat</button>`;
+  d.innerHTML = `<b>${esc(quien)}</b>${ANIMO[n.mood] ? `<div class="animo ${n.mood}">${n.mood === 'molesta' ? '😡 VIENE MOLESTA' : '😊 VIENE CONTENTA'}</div>` : ''}<span class="cat" style="background:${c[1]}">${c[0]}</span><div class="tx">${esc(n.transcript ? '🎤 ' + n.transcript : n.text || '')}</div><div class="small mute">${esc(acct(n.account))}</div><button class="ab">Abrir chat</button>`;
   d.onclick = () => { d.remove(); if (!list.children.length) box.remove(); else head(); go('bandeja:' + n.id); };
   list.prepend(d); while (list.children.length > 6) list.lastChild.remove();
   const head = () => { const k = list.children.length; box.querySelector('h2').textContent = k > 1 ? '🔔 ' + k + ' MENSAJES NUEVOS' : '🔔 NUEVO MENSAJE'; }; head();
@@ -366,7 +367,7 @@ async function loadList() {
   const d = await api('/api/contacts?filter=' + state.filter + '&canal=' + state.canal + '&acc=' + encodeURIComponent(state.canal === 'instagram' ? state.acc : '') + '&q=' + encodeURIComponent(state.q));
   const el = $('#items'); if (!el) return;
   el.innerHTML = d.contacts.length ? d.contacts.map((c) => `<div class="item ${c.id === state.contactId ? 'on' : ''}" data-id="${esc(c.id)}">
-    <div class="row"><span class="u grow">${esc(isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta')))}${payChip(c.last_pay, c.buy, c.paid_sum)}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
+    <div class="row"><span class="u grow">${esc(isWa(c) ? waWho(c) : (c.username ? '@' + c.username : (c.name || 'Clienta')))}${moodChip(moodDe(c))}${payChip(c.last_pay, c.buy, c.paid_sum)}</span><span class="small mute">${c.last_msg_at ? ago(c.last_msg_at) : ''}</span></div>
     <div class="row" style="gap:5px;margin:3px 0">${isWa(c) ? '<span class="chip wsp">WhatsApp</span>' : `<span class="chip ig">${esc(acct(c.account_username))}</span>`}${c.other_account ? `<span class="chip both" title="También tiene chat con ${esc(acctName(c.other_account))}">Dos cuentas · reciente: ${esc(acctName((c.other_last_msg_at || 0) > (c.last_msg_at || 0) ? c.other_account : c.account_username))}</span>` : ''}${c.tag ? `<span class="chip ${c.tag}">${TAGS[c.tag] || c.tag}</span>` : ''}</div>
     <div class="t">${esc(c.last_text || '')}</div>${c.waiting_since ? `<div class="wait">Esperando respuesta hace ${ago(c.waiting_since)}</div>` : ''}</div>`).join('') : '<div class="empty">No hay conversaciones aquí</div>';
   el.querySelectorAll('.item').forEach((i) => i.onclick = () => { state.contactId = i.dataset.id; el.querySelectorAll('.item').forEach((x) => x.classList.toggle('on', x === i)); openChat(i.dataset.id, true); });
@@ -383,7 +384,7 @@ async function openChat(id, force) {
   renderChat(id, d, force && !cached);
 }
 function renderChat(id, d, force) {
-  const sig = d.messages.length + ':' + (d.messages.length ? d.messages[d.messages.length - 1].ts : 0) + ':' + JSON.stringify((d.orders || []).map((o) => [o.status, o.total, o.boleta, o.boleta_folio, o.shipped_at, o.receipt_sent_at, o.sent_at])) + ':' + JSON.stringify(d.ficha || '') + ':' + d.messages.filter((m) => m.transcript).length + ':' + (d.contact.tag || '') + ':' + JSON.stringify((d.payments || []).map((x) => x.status + x.amount));
+  const sig = d.messages.length + ':' + (d.messages.length ? d.messages[d.messages.length - 1].ts : 0) + ':' + JSON.stringify((d.orders || []).map((o) => [o.status, o.total, o.boleta, o.boleta_folio, o.shipped_at, o.receipt_sent_at, o.sent_at])) + ':' + JSON.stringify(d.ficha || '') + ':' + d.messages.filter((m) => m.transcript || ANIMO[m.mood]).length + (moodDe(d.contact) || '') + ':' + (d.contact.tag || '') + ':' + JSON.stringify((d.payments || []).map((x) => x.status + x.amount));
   if (!force && sig === lastChatSig) return; lastChatSig = sig;
   const c = d.contact; const chat = $('#chat'); if (!chat) return;
   const draft = $('#txt') ? $('#txt').value : '';
@@ -398,7 +399,7 @@ function renderChat(id, d, force) {
     renderSide(d);
     return;
   }
-  chat.innerHTML = `<div class="head"><div class="row"><b class="grow">${esc(who)}</b>${c.name && c.username ? `<span class="mute small">${esc(c.name)}</span>` : ''}</div>
+  chat.innerHTML = `<div class="head"><div class="row"><b class="grow">${esc(who)}${moodChip(moodDe(c))}</b>${c.name && c.username ? `<span class="mute small">${esc(c.name)}</span>` : ''}</div>
     <div class="row small" style="gap:6px;margin-top:4px"><span class="chip ig">${esc(acct(c.account_username))}</span>${c.waiting_since ? `<span class="wait">esperando hace ${ago(c.waiting_since)}</span>` : ''}</div>
     ${(d.twins || []).length ? (() => { const t = d.twins[0]; const recent = (t.last_msg_at || 0) > (c.last_msg_at || 0) ? t.account_username : c.account_username;
       return `<div class="twin"><div><b>Esta clienta tiene chat con las dos cuentas.</b><br>Conversación más reciente: <b>${esc(acctName(recent))}</b>${recent === t.account_username ? ' (' + esc(ago(t.last_msg_at)) + ')' : ' (esta)'}</div><button class="sec" id="b-twin" data-id="${esc(t.id)}">Ver chat en ${esc(acctName(t.account_username))}</button></div>`; })() : ''}</div>
@@ -502,8 +503,12 @@ function msgHtml(m, wa) {
   // Mensaje traído sin su archivo («[foto o archivo]», «[audio]»…): se va a buscar cuando queda a la vista
   if (!att && !wa && m.id && m.mid && /^\[[^\]]*\]$/.test(m.text || '')) att = `<span data-lazy="${esc(m.id)}" class="small" style="opacity:.8">📎 Cargando foto o archivo…</span>`;
   const by = m.direction === 'out' ? (m.sent_by === 'auto' ? 'Automático' : m.sent_by === 'app' ? (wa ? 'Desde WhatsApp' : 'Desde la app de Instagram') : (m.user_name || '')) : '';
-  return `<div class="m ${m.direction} ${m.sent_by === 'auto' ? 'auto' : ''}">${att}${esc(att && /^\[/.test(m.text) ? '' : m.text)}<div class="meta">${hm(m.ts)}${by ? ' · ' + esc(by) : ''}${m.response_secs != null ? ' · respondió en ' + dur(m.response_secs) : ''}</div></div>`;
+  return `<div class="m ${m.direction} ${m.sent_by === 'auto' ? 'auto' : ''}">${att}${esc(att && /^\[/.test(m.text) ? '' : m.text)}<div class="meta">${hm(m.ts)}${ANIMO[m.mood] ? ' · ' + ANIMO[m.mood][0] : ''}${by ? ' · ' + esc(by) : ''}${m.response_secs != null ? ' · respondió en ' + dur(m.response_secs) : ''}</div></div>`;
 }
+// Ánimo de la clienta según lo que escribió o dijo en un audio
+const ANIMO = { molesta: ['😡 Molesta', 'problema'], contenta: ['😊 Contenta', 'paid'] };
+const moodChip = (m) => ANIMO[m] ? ` <span class="chip ${ANIMO[m][1]}">${ANIMO[m][0]}</span>` : '';
+const moodDe = (c) => c.mood_at && Date.now() - c.mood_at < 24 * 3600e3 ? c.mood : '';
 // Aviso de pago al lado del nombre. Mira la compra completa (no solo el último pago): «Abonó» sale únicamente mientras falte plata.
 function payChip(lp, buy, sum) {
   const [k, st, , due] = String(lp || '').split('|');

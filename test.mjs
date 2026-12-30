@@ -687,3 +687,24 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   await call('/api/orders/env1/sent', { undo: true }); const sin = est(); await call('/api/orders/env1/sent', {}); await call('/api/orders/env1/shipped', { undo: true });
   ok(o.shipped_at && o.sent_at && sin.shipped_at && !sin.sent_at && !est().sent_at, 'marca y deshace enviado; al deshacer el preingreso también se quita');
 }
+// ---- ánimo de la clienta ----
+{
+  const old = globalThis.fetch, oldAI = env.AI; let ultimo = '';
+  env.AI = { run: async (m, o) => m.includes('whisper') ? { text: 'Estoy muy enojada, llevo dos semanas esperando y nadie me responde' } : (ultimo = o.messages ? o.messages.at(-1).content : '', { response: /enojada/.test(ultimo) ? 'MOLESTA' : /encantó/.test(ultimo) ? 'Contenta.' : 'NEUTRA' }) };
+  globalThis.fetch = async (u, o) => String(u).includes('voz2.mp4') ? new Response(new Uint8Array(9000).fill(7), { headers: { 'content-type': 'video/mp4' } }) : old(u, o);
+  const manda = async (id, mid, message) => { const e = JSON.stringify({ object: 'instagram', entry: [{ id: '17841', messaging: [{ sender: { id }, recipient: { id: '17841' }, timestamp: Date.now(), message: { mid, ...message } }] }] });
+    await call('/webhook', e, { 'x-hub-signature-256': 'sha256=' + crypto.createHmac('sha256', 'secreto').update(e).digest('hex') }); };
+  const cur = (await call('/api/heartbeat', { active: true })).d.cursor;
+  await manda('an1', 'ANI-1', { attachments: [{ type: 'audio', payload: { url: 'https://cdn.x/voz2.mp4' } }] });
+  await manda('an2', 'ANI-2', { text: 'Me llegó y me encantó, quedó precioso' });
+  await manda('an3', 'ANI-3', { text: 'gracias' });
+  const c = (id) => db.prepare('SELECT mood, last_text FROM contacts WHERE id = ?').get(id), n = (await call('/api/heartbeat', { active: true, cursor: cur })).d.news;
+  ok(c('an1').mood === 'molesta' && c('an1').last_text.startsWith('🎤 Estoy muy enojada') && c('an2').mood === 'contenta' && !c('an3').mood, 'audio enojado: molesta; le encantó: contenta; un gracias: sin marca');
+  ok(n.find((x) => x.id === 'an1').mood === 'molesta' && n.find((x) => x.id === 'an1').transcript && n.find((x) => x.id === 'an2').mood === 'contenta', 'la notificación trae el ánimo y lo que dice el audio');
+  db.prepare("INSERT INTO messages (id, contact_id, account_id, direction, text, ts, mid, cat) VALUES ('an-p', 'an2', '17841', 'in', 'oye', ?, 'ANI-P', 'mensaje')").run(Date.now());
+  const h = (await call('/api/heartbeat', { active: true, cursor: cur })).d, h2 = (db.prepare("UPDATE messages SET mood = 'neutra' WHERE id = 'an-p'").run(), (await call('/api/heartbeat', { active: true, cursor: h.cursor })).d);
+  ok(!h.news.some((x) => x.text === 'oye') && h2.news.some((x) => x.text === 'oye'), 'un mensaje que todavía se está leyendo se avisa en la vuelta siguiente, sin perderse');
+  env.AI = { run: async () => { throw new Error('caído'); } }; await manda('an4', 'ANI-4', { text: 'quiero saber el precio del bolso' });
+  ok(db.prepare("SELECT mood FROM messages WHERE mid = 'ANI-4'").get().mood === 'neutra', 'si la IA falla, el mensaje entra igual y sin marca');
+  env.AI = oldAI; globalThis.fetch = old;
+}
