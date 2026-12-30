@@ -655,3 +655,20 @@ ok(typeof (await call('/')).d==='string','sirve la página');
   ok(r.headers.get('content-type').includes('javascript') && L[0][0] === 'Nueva clienta' && L[1] === '/?chat=99901' && L[2].abrir === '99901' && L[3] === 'foco', 'el teléfono muestra el aviso y al tocarlo abre ese chat');
   delete env.VAPID_JWK; globalThis.fetch = prev;
 }
+// ---- leer un audio en vez de escucharlo ----
+{
+  const old = globalThis.fetch, oldAI = env.AI, ia = []; let turbo = true, dice = 'Hola, ¿tienen el bolso negro?';
+  env.AI = { run: async (m, o) => { ia.push([m, o]); if (m.includes('turbo') && !turbo) throw new Error('caído'); return { text: ' ' + dice + ' ' }; } };
+  db.prepare("INSERT INTO messages (id, contact_id, account_id, direction, text, ts, mid, attachment) VALUES ('vz1', 'alc1', '17841', 'in', '[audio]', ?, 'MID-VOZ', ?), ('vz2', 'alc1', '17841', 'in', '[audio]', ?, 'MID-VOZ2', ?)").run(Date.now(), JSON.stringify({ type: 'audio', url: 'https://cdn.x/vencido.mp4' }), Date.now(), JSON.stringify({ type: 'audio', url: 'https://cdn.x/voz.mp4' }));
+  globalThis.fetch = async (u, o) => { const s = String(u);
+    if (s.includes('vencido')) return new Response('', { status: 403 });
+    if (s.includes('voz.mp4')) return new Response(new Uint8Array(20000).fill(65));
+    if (s.includes('/MID-VOZ')) return new Response(JSON.stringify({ attachments: { data: [{ file_url: 'https://cdn.x/voz.mp4', mime_type: 'audio/mp4' }] } }));
+    return old(u, o); };
+  const r = await call('/api/messages/vz1/texto', {}), r2 = await call('/api/messages/vz1/texto', {});
+  ok(r.d.text === dice && r2.d.text === dice && ia.length === 1 && ia[0][1].language === 'es' && Buffer.from(ia[0][1].audio, 'base64').length === 20000, 'el audio pasa a texto (aunque el enlace haya vencido) y se guarda: ' + r.d.text);
+  ok((await call('/api/contacts/alc1?visto=0')).d.messages.find((x) => x.id === 'vz1').transcript === dice, 'el texto queda en el chat');
+  dice = ''; ok((await call('/api/messages/vz2/texto', {})).s === 422, 'si no se entiende, lo dice en vez de inventar');
+  dice = 'ya transferí'; turbo = false; ok((await call('/api/messages/vz2/texto', {})).d.text === dice, 'si el primer servicio falla, usa el segundo');
+  env.AI = oldAI; globalThis.fetch = old;
+}

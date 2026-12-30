@@ -100,6 +100,7 @@ table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px so
 .noti .tx{font-size:16px;color:var(--ink);overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 .noti .ab{margin-top:10px;width:100%;font-size:16px;padding:10px}
 .notibox .cl{display:block;width:100%;margin-top:14px;background:transparent;border:2px solid #fff;color:#fff;font-size:16px;padding:10px}
+.leer{margin-top:6px;padding:5px 12px;font-size:13px}.leido{margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.75);color:var(--ink);white-space:pre-wrap;max-width:320px}
 .pushc{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px;border-color:var(--red)}.pushl{margin:0 4px 14px}
 .payln{display:flex;gap:8px;align-items:center;font-size:13px;padding:5px 0;border-bottom:1px solid var(--line)}.payln>span:first-child:not(.grow){color:var(--green);white-space:nowrap}
 .payrev{background:var(--amber2);border-radius:10px;padding:10px;margin-top:8px}.payrev img{max-height:140px;max-width:100%;border-radius:8px;display:block;margin:6px 0}
@@ -460,13 +461,22 @@ function renderChat(id, d, force) {
   renderSide(d);
 }
 // Foto, GIF, video, audio o archivo de un mensaje
-function mediaHtml(a, id) {
+const textoAudio = (t) => `<div class="leido"><b>📝 Dice:</b> ${esc(t)}</div>`;
+async function leerAudio(b) {
+  const id = b.dataset.leer; b.disabled = true; b.textContent = 'Leyendo el audio…';
+  // El chat se puede haber vuelto a dibujar mientras tanto: se busca el botón que esté en pantalla
+  const cada = (f) => document.querySelectorAll('[data-leer]').forEach((x) => { if (x.dataset.leer === id) f(x); });
+  try { const r = await api('/api/messages/' + encodeURIComponent(id) + '/texto', {}); cada((x) => { x.outerHTML = textoAudio(r.text); }); }
+  catch (e) { cada((x) => { x.disabled = false; x.textContent = '📝 Leer audio'; }); toast(e.message); }
+}
+document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-leer]'); if (b) { e.preventDefault(); e.stopPropagation(); leerAudio(b); } }, true);
+function mediaHtml(a, id, leido) {
   const one = (x) => {
     if (!x || !x.url) return '';
     const u = esc(x.url); const r = id ? ` data-media="${esc(id)}"` : '';
     if (x.type === 'image' || x.type === 'animated_image' || x.type === 'story_mention' || x.type === 'story') return `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" alt="foto"${r}></a>`;
     if (x.type === 'video' || x.type === 'ig_reel' || x.type === 'reel') return `<video src="${u}" controls playsinline preload="metadata" style="max-width:240px;border-radius:8px;display:block"${r}></video>`;
-    if (x.type === 'audio') return `<audio src="${u}" controls preload="metadata" style="max-width:240px;display:block"${r}></audio>`;
+    if (x.type === 'audio') return `<audio src="${u}" controls preload="metadata" style="max-width:240px;display:block"${r}></audio>${leido ? textoAudio(leido) : id ? `<button class="sec leer" data-leer="${esc(id)}">📝 Leer audio</button>` : ''}`;
     return `<a href="${u}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">📎 ${x.type === 'share' ? 'Ver publicación compartida' : 'Abrir archivo' + (x.name ? ' (' + esc(x.name) + ')' : '')}</a>`;
   };
   return (a && a.all && a.all.length ? a.all : [a]).map(one).join('');
@@ -485,7 +495,7 @@ document.addEventListener('error', (e) => { const el = e.target; if (el && el.da
 const lazyObs = window.IntersectionObserver ? new IntersectionObserver((es) => es.forEach((x) => { if (x.isIntersecting) { lazyObs.unobserve(x.target); loadMedia(x.target); } })) : null;
 function watchMedia(root) { (root || document).querySelectorAll('[data-lazy]').forEach((el) => { if (lazyObs) lazyObs.observe(el); else loadMedia(el); }); }
 function msgHtml(m, wa) {
-  let att = ''; try { const a = m.attachment ? JSON.parse(m.attachment) : null; if (a && a.url) att = mediaHtml(a, m.id); } catch (e) {}
+  let att = ''; try { const a = m.attachment ? JSON.parse(m.attachment) : null; if (a && a.url) att = mediaHtml(a, m.id, m.transcript); } catch (e) {}
   // Mensaje traído sin su archivo («[foto o archivo]», «[audio]»…): se va a buscar cuando queda a la vista
   if (!att && !wa && m.id && m.mid && /^\[[^\]]*\]$/.test(m.text || '')) att = `<span data-lazy="${esc(m.id)}" class="small" style="opacity:.8">📎 Cargando foto o archivo…</span>`;
   const by = m.direction === 'out' ? (m.sent_by === 'auto' ? 'Automático' : m.sent_by === 'app' ? (wa ? 'Desde WhatsApp' : 'Desde la app de Instagram') : (m.user_name || '')) : '';

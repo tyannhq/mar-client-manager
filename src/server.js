@@ -130,6 +130,7 @@ const MIGRATIONS = [
   'ALTER TABLE accounts ADD COLUMN page_id TEXT',
   'ALTER TABLE contacts ADD COLUMN hist_from INTEGER',
   'ALTER TABLE messages ADD COLUMN cat TEXT',
+  'ALTER TABLE messages ADD COLUMN transcript TEXT',
   'ALTER TABLE contacts ADD COLUMN opened_at INTEGER',
   'ALTER TABLE contacts ADD COLUMN no_profile INTEGER',
   'ALTER TABLE contacts ADD COLUMN hist_tried INTEGER',
@@ -414,6 +415,53 @@ async function handleWebhook(req, env, ctx) {
   ctx.waitUntil(setSetting(env, 'last_webhook', JSON.stringify({ t: now(), object: payload.object || '', ids: (payload.entry || []).map((e) => String(e.id)).slice(0, 5) }))
     .then(() => (payload.object === 'whatsapp_business_account' ? processWhatsApp(env, payload) : processWebhook(env, payload))));
   return new Response('EVENT_RECEIVED');
+}
+
+// ---------- archivos de los mensajes y audios a texto ----------
+async function traerArchivo(env, m, refresh) {
+  let cur = null; try { cur = m.attachment ? JSON.parse(m.attachment) : null; } catch (e) { cur = null; }
+  if (cur && cur.url && !refresh) return ({ ok: true, att: cur });
+  if (!m.mid) return ({ ok: false, att: cur, why: 'sin_id' });
+  const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(m.account_id).first();
+  if (!acc) return ({ ok: false, att: cur, why: 'sin_cuenta' });
+  let token = acc.token;
+  if (acc.page_id) { try { const pg = await igFetch('/' + acc.page_id + '?fields=access_token', acc.token); token = pg.access_token || acc.token; } catch (e) { /* por la cuenta */ } }
+  let g = null, err = '';
+  for (const f of ['attachments{id,image_data,video_data,file_url,mime_type,name},shares{link},story', 'attachments,shares', 'attachments']) {
+    try { g = await igFetch('/' + encodeURIComponent(m.mid) + '?fields=id,' + f, token); break; } catch (e) { err = shortErr(e); }
+  }
+  if (!g) return ({ ok: false, att: cur, why: err });
+  const all = [];
+  for (const a of ((g.attachments && g.attachments.data) || [])) {
+    if (a.image_data && (a.image_data.url || a.image_data.preview_url)) all.push({ type: 'image', url: a.image_data.url || a.image_data.preview_url });
+    else if (a.video_data && a.video_data.url) all.push({ type: /audio/i.test(a.mime_type || '') ? 'audio' : 'video', url: a.video_data.url });
+    else if (a.file_url) all.push({ type: /audio/i.test(a.mime_type || '') ? 'audio' : /video/i.test(a.mime_type || '') ? 'video' : /image/i.test(a.mime_type || '') ? 'image' : 'file', url: a.file_url, name: a.name || '' });
+  }
+  for (const sh of ((g.shares && g.shares.data) || [])) if (sh.link) all.push({ type: 'share', url: sh.link });
+  const st = g.story && (g.story.mention || g.story.reply_to); if (st && st.link) all.push({ type: 'story', url: st.link });
+  if (!all.length) return ({ ok: false, att: cur, why: 'vacio' });
+  const att = { type: all[0].type, url: all[0].url, all };
+  await env.DB.prepare('UPDATE messages SET attachment = ? WHERE id = ?').bind(JSON.stringify(att), m.id).run();
+  return ({ ok: true, att });
+}
+async function bajarAudio(env, m) {
+  for (const refresh of [false, true]) { // si el enlace guardado venció, se pide uno nuevo
+    const r = await traerArchivo(env, m, refresh); if (!r.ok) continue;
+    const a = (r.att.all || [r.att]).find((x) => x.type === 'audio' || x.type === 'video'); if (!a || !/^https:/.test(a.url)) continue;
+    try {
+      const f = await fetch(a.url, { signal: AbortSignal.timeout(20000) });
+      if (!f.ok || Number(f.headers.get('content-length') || 0) > 15e6) continue;
+      const b = new Uint8Array(await f.arrayBuffer()); if (b.length && b.length <= 15e6) return b;
+    } catch (e) { /* se prueba con enlace nuevo */ }
+  }
+  return null;
+}
+async function audioATexto(env, bytes) {
+  let bin = ''; for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  let r;
+  try { r = await env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: btoa(bin), language: 'es', vad_filter: true, condition_on_previous_text: false }); }
+  catch (e) { console.log('whisper turbo', e && e.message); r = await env.AI.run('@cf/openai/whisper', { audio: [...bytes] }); }
+  return String((r && r.text) || '').trim().slice(0, 5000);
 }
 
 // ---------- avisos en el celular aunque la app esté cerrada (Web Push) ----------
@@ -921,6 +969,7 @@ const ASST_GUIDE = `APIMar es el sistema interno de Fashion Store by Mar para at
 MENÚ:
 - Mi día: tareas y avisos del día.
 - Notificaciones: cuando llega un mensaje de Instagram aparece arriba a la derecha «Nuevo mensaje de…» con su categoría (problema, avisa que recibió su pedido, pago, datos de envío, pregunta por su envío, quiere comprar, retiro, pregunta) y suena un aviso; al tocarla se abre el chat. Para que avise con la pestaña escondida hay que permitir las notificaciones en «Mi día».
+- Leer audios: en el chat, debajo de cada audio está el botón «📝 Leer audio», que lo pasa a texto y lo deja guardado. Puede equivocarse en nombres o números: si es algo importante, conviene escucharlo.
 - Avisos con la app cerrada: en Mi día, botón «🔔 Activar avisos» (una vez en cada equipo; en iPhone hay que abrir APIMar desde el ícono de la pantalla de inicio, no desde Safari). Ahí mismo se pueden probar o apagar. Al tocar el aviso se abre el chat.
 - Bandeja: chats de Instagram de @fashionstorevr (los de @fashionistbymar llegarán cuando Meta apruebe el permiso). Se abre un chat, se escribe abajo y se toca Enviar. Botones del chat: Registrar compra, Mandar datos de transferencia, Mandar link de Mercado Pago, Registrar pago. A la derecha del chat están la ficha de la clienta, sus Pagos y sus Pedidos. Instagram solo deja responder hasta 24 horas después del último mensaje de la clienta (hasta 7 días cuando Meta apruebe el permiso «agente humano»). WhatsApp no se responde desde el sistema.
 - Clientas: libreta con la ficha de cada clienta (nombre, RUT, teléfono, dirección, comuna, mail). Las que compran y mandan sus datos por el chat quedan guardadas solas; si mandan datos distintos, el chat pregunta si se quieren modificar.
@@ -1548,30 +1597,21 @@ async function api(req, env, ctx, url) {
   if (mMedia && method === 'GET') {
     const m = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(mMedia[1]).first();
     if (!m) return bad('No existe', 404);
-    let cur = null; try { cur = m.attachment ? JSON.parse(m.attachment) : null; } catch (e) { cur = null; }
-    if (cur && cur.url && url.searchParams.get('refresh') !== '1') return json({ ok: true, att: cur });
-    if (!m.mid) return json({ ok: false, att: cur, why: 'sin_id' });
-    const acc = await env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(m.account_id).first();
-    if (!acc) return json({ ok: false, att: cur, why: 'sin_cuenta' });
-    let token = acc.token;
-    if (acc.page_id) { try { const pg = await igFetch('/' + acc.page_id + '?fields=access_token', acc.token); token = pg.access_token || acc.token; } catch (e) { /* por la cuenta */ } }
-    let g = null, err = '';
-    for (const f of ['attachments{id,image_data,video_data,file_url,mime_type,name},shares{link},story', 'attachments,shares', 'attachments']) {
-      try { g = await igFetch('/' + encodeURIComponent(m.mid) + '?fields=id,' + f, token); break; } catch (e) { err = shortErr(e); }
-    }
-    if (!g) return json({ ok: false, att: cur, why: err });
-    const all = [];
-    for (const a of ((g.attachments && g.attachments.data) || [])) {
-      if (a.image_data && (a.image_data.url || a.image_data.preview_url)) all.push({ type: 'image', url: a.image_data.url || a.image_data.preview_url });
-      else if (a.video_data && a.video_data.url) all.push({ type: /audio/i.test(a.mime_type || '') ? 'audio' : 'video', url: a.video_data.url });
-      else if (a.file_url) all.push({ type: /audio/i.test(a.mime_type || '') ? 'audio' : /video/i.test(a.mime_type || '') ? 'video' : /image/i.test(a.mime_type || '') ? 'image' : 'file', url: a.file_url, name: a.name || '' });
-    }
-    for (const sh of ((g.shares && g.shares.data) || [])) if (sh.link) all.push({ type: 'share', url: sh.link });
-    const st = g.story && (g.story.mention || g.story.reply_to); if (st && st.link) all.push({ type: 'story', url: st.link });
-    if (!all.length) return json({ ok: false, att: cur, why: 'vacio' });
-    const att = { type: all[0].type, url: all[0].url, all };
-    await env.DB.prepare('UPDATE messages SET attachment = ? WHERE id = ?').bind(JSON.stringify(att), m.id).run();
-    return json({ ok: true, att });
+    return json(await traerArchivo(env, m, url.searchParams.get('refresh') === '1'));
+  }
+  // «Leer audio»: pasa el audio a texto una sola vez y lo deja guardado
+  const mTexto = path.match(/^\/api\/messages\/([^/]+)\/texto$/);
+  if (mTexto && method === 'POST') {
+    const m = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(mTexto[1]).first();
+    if (!m) return bad('No existe', 404);
+    if (m.transcript) return json({ ok: true, text: m.transcript });
+    const bytes = await bajarAudio(env, m);
+    if (!bytes) return bad('No se pudo traer el audio desde Instagram. Escúchalo en la app de Instagram.', 502);
+    let text = '';
+    try { text = await audioATexto(env, bytes); } catch (e) { console.log('audio a texto', e && e.message); return bad('No se pudo pasar el audio a texto. Prueba de nuevo en un momento.', 502); }
+    if (!text) return bad('No se entiende lo que dice. Mejor escúchalo.', 422);
+    await env.DB.prepare('UPDATE messages SET transcript = ? WHERE id = ?').bind(text, m.id).run();
+    return json({ ok: true, text });
   }
   const mSend = path.match(/^\/api\/contacts\/([^/]+)\/send$/);
   if (mSend && method === 'POST') {
